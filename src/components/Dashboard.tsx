@@ -1,0 +1,218 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { TrendChart } from "@/components/TrendChart";
+import { formatAmount } from "@/lib/format";
+import { dayKey, dayStartMs, formatShanghaiClock, formatShanghaiDateTime } from "@/lib/shanghai";
+import type { LiveSnapshot } from "@/lib/types";
+import { visibleLogo } from "@/lib/validators";
+
+type Props = { initial: LiveSnapshot | null };
+
+export function Dashboard({ initial }: Props) {
+  const [data, setData] = useState<LiveSnapshot | null>(initial);
+  const [clock, setClock] = useState(initial?.nowMs ?? 0);
+  const [refreshedAt, setRefreshedAt] = useState(initial?.nowMs ?? 0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(initial ? "" : "数据暂时无法读取，请稍后重试");
+  const [logoOk, setLogoOk] = useState(true);
+  const offsetRef = useRef(initial ? initial.nowMs - Date.now() : 0);
+  const inflight = useRef(false);
+  const hasClock = Boolean(initial) || clock !== 0;
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClock(Date.now() + offsetRef.current), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    document.title = data?.title.trim() || "实时交易量";
+  }, [data?.title]);
+
+  useEffect(() => {
+    setLogoOk(true);
+  }, [data?.logoUrl]);
+
+  async function refresh(manual: boolean) {
+    if (inflight.current) return;
+    inflight.current = true;
+    if (manual) setLoading(true);
+    try {
+      const response = await fetch("/api/live", { cache: "no-store" });
+      if (!response.ok) throw new Error("failed");
+      const next = (await response.json()) as LiveSnapshot;
+      offsetRef.current = next.nowMs - Date.now();
+      setData(next);
+      setClock(next.nowMs);
+      setRefreshedAt(next.nowMs);
+      setError("");
+    } catch {
+      setError("数据同步失败，请稍后重试");
+    } finally {
+      if (manual) setLoading(false);
+      inflight.current = false;
+    }
+  }
+
+  useEffect(() => {
+    const timer = window.setInterval(() => void refresh(false), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    const estimate = Date.now() + offsetRef.current;
+    const nextMidnight = dayStartMs(dayKey(estimate)) + 86_400_000;
+    const delay = Math.max(1000, nextMidnight - estimate + 400);
+    const timer = window.setTimeout(() => void refresh(false), delay);
+    return () => window.clearTimeout(timer);
+  }, [data?.nowMs]);
+
+  const title = data?.title.trim() ?? "";
+  const subtitle = data?.subtitle.trim() ?? "";
+  const logo = logoOk ? visibleLogo(data?.logoUrl ?? "") : "";
+  const hasBrand = Boolean(logo || title || subtitle);
+  const currency = data?.currency ?? "USDT";
+  const decimals = data?.decimals === 0 ? 0 : 2;
+  const inflow = data?.inflow ?? 0;
+  const outflow = data?.outflow ?? 0;
+  const total = data?.total ?? 0;
+  const inflowShare = total > 0 ? Math.round((inflow / total) * 100) : 0;
+  const outflowShare = total > 0 ? Math.round((outflow / total) * 100) : 0;
+
+  return (
+    <main className="shell">
+      <h1 className="sr-only">{title || "实时交易量"}</h1>
+      <header className={hasBrand ? "top" : "top top-plain"}>
+        {hasBrand ? (
+          <div className="brand">
+            {logo ? <img src={logo} alt="" onError={() => setLogoOk(false)} /> : null}
+            {title || subtitle ? (
+              <div>
+                {title ? <p className="brand-title">{title}</p> : null}
+                {subtitle ? <p className="brand-sub">{subtitle}</p> : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+        <div className="status-block">
+          <span className={error ? "pill warn" : "pill"}>
+            <i className="dot" />
+            {error ? "同步异常" : "实时运行"}
+          </span>
+          <p className="clock-line">
+            北京时间（UTC+8）
+            <span className="num">{hasClock ? formatShanghaiDateTime(clock) : "—"}</span>
+          </p>
+          <p className="subclock">
+            最后刷新
+            <span className="num">{refreshedAt ? formatShanghaiClock(refreshedAt) : "—"}</span>
+          </p>
+        </div>
+      </header>
+
+      <section className="hero">
+        <div>
+          <p className="kicker">今日总交易量</p>
+          <p className="hero-value num">
+            {data ? <AnimatedAmount value={total} currency={currency} decimals={decimals} /> : "—"}
+          </p>
+          <p className="quiet">收款充值与出款合计 · 北京时间当日累计</p>
+        </div>
+        <button className="refresh" type="button" onClick={() => void refresh(true)} disabled={loading} aria-busy={loading}>
+          {loading ? (
+            <>
+              <i className="spinner" />
+              正在刷新
+            </>
+          ) : (
+            "点击刷新"
+          )}
+        </button>
+      </section>
+
+      {error ? <p className="banner">{error}</p> : null}
+
+      <section className="cards">
+        <article className="metric inflow">
+          <div className="metric-top">
+            <span className="metric-label">收款充值交易量</span>
+            <span className="share">{data ? `占今日总量 ${inflowShare}%` : ""}</span>
+          </div>
+          <p className="metric-value num">
+            {data ? <AnimatedAmount value={inflow} currency={currency} decimals={decimals} /> : "—"}
+          </p>
+          <div className="bar" aria-hidden="true">
+            <span style={{ width: `${inflowShare}%` }} />
+          </div>
+        </article>
+        <article className="metric outflow">
+          <div className="metric-top">
+            <span className="metric-label">出款交易量</span>
+            <span className="share">{data ? `占今日总量 ${outflowShare}%` : ""}</span>
+          </div>
+          <p className="metric-value num">
+            {data ? <AnimatedAmount value={outflow} currency={currency} decimals={decimals} /> : "—"}
+          </p>
+          <div className="bar" aria-hidden="true">
+            <span style={{ width: `${outflowShare}%` }} />
+          </div>
+        </article>
+      </section>
+
+      {data && data.series.length > 0 ? (
+        <section className="chart-card">
+          <div className="chart-head">
+            <h2>今日交易趋势</h2>
+            <div className="legend">
+              <span>
+                <i className="swatch inflow" />
+                收款充值
+              </span>
+              <span>
+                <i className="swatch outflow" />
+                出款
+              </span>
+            </div>
+          </div>
+          <TrendChart series={data.series} currency={currency} />
+        </section>
+      ) : null}
+    </main>
+  );
+}
+
+function AnimatedAmount({ value, currency, decimals }: { value: number; currency: string; decimals: 0 | 2 }) {
+  const shown = useAnimatedNumber(value);
+  return <>{formatAmount(shown, currency, decimals)}</>;
+}
+
+function useAnimatedNumber(target: number): number {
+  const [display, setDisplay] = useState(target);
+  const displayRef = useRef(target);
+  useEffect(() => {
+    const from = displayRef.current;
+    if (Math.abs(target - from) < 0.000001) {
+      displayRef.current = target;
+      setDisplay(target);
+      return;
+    }
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      displayRef.current = target;
+      setDisplay(target);
+      return;
+    }
+    const start = performance.now();
+    let frame = 0;
+    const tick = (now: number) => {
+      const progress = Math.min(1, (now - start) / 800);
+      const eased = 1 - (1 - progress) ** 3;
+      const next = from + (target - from) * eased;
+      displayRef.current = next;
+      setDisplay(next);
+      if (progress < 1) frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [target]);
+  return display;
+}

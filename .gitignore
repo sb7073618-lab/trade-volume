@@ -1,0 +1,8 @@
+node_modules
+.next
+.pglite
+.env
+.env.*
+npm-debug.log*
+tsconfig.tsbuildinfo
+*.log
