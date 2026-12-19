@@ -1,6 +1,7 @@
 "use client";
 
 import { memo, useEffect, useRef, useState } from "react";
+import { PayoutLookup } from "@/components/PayoutLookup";
 import { TrendChart } from "@/components/TrendChart";
 import { formatAmount } from "@/lib/format";
 import { dayKey, dayStartMs, formatShanghaiClock, formatShanghaiDateTime, shiftDayKey } from "@/lib/shanghai";
@@ -296,6 +297,8 @@ export function Dashboard({ initial }: Props) {
           <TrendChart series={data.series} currency={currency} title={trendLabel} />
         </section>
       ) : null}
+
+      <PayoutLookup currency={currency} decimals={decimals} />
     </main>
   );
 }
