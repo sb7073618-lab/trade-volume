@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
+import { RichText } from "@/components/RichText";
 import {
   GUARANTEE_DEFAULT_NOTICE,
   GUARANTEE_DEFAULT_SUBTITLE,
@@ -298,19 +299,25 @@ export function GuaranteeLookup() {
           {platform.guaranteeContent ? (
             <div id="guarantee-content" className="guarantee-section">
               <h3>担保内容</h3>
-              <p className="guarantee-copy-block">{platform.guaranteeContent}</p>
+              <p className="guarantee-copy-block">
+                <RichText text={platform.guaranteeContent} />
+              </p>
             </div>
           ) : null}
           {platform.intro ? (
             <div id="guarantee-intro" className="guarantee-section">
               <h3>商家简介</h3>
-              <p className="guarantee-copy-block">{platform.intro}</p>
+              <p className="guarantee-copy-block">
+                <RichText text={platform.intro} />
+              </p>
             </div>
           ) : null}
           {platform.guaranteeRules ? (
             <div id="guarantee-rules" className="guarantee-section">
               <h3>担保规则</h3>
-              <p className="guarantee-copy-block">{platform.guaranteeRules}</p>
+              <p className="guarantee-copy-block">
+                <RichText text={platform.guaranteeRules} />
+              </p>
             </div>
           ) : null}
         </div>
