@@ -7,9 +7,10 @@ import type { SeriesPoint } from "@/lib/types";
 type Props = {
   series: SeriesPoint[];
   currency: string;
+  title?: string;
 };
 
-export const TrendChart = memo(function TrendChart({ series, currency }: Props) {
+export const TrendChart = memo(function TrendChart({ series, currency, title = "今日交易趋势" }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(760);
 
@@ -40,8 +41,8 @@ export const TrendChart = memo(function TrendChart({ series, currency }: Props) 
 
   return (
     <div className="chart-wrap" ref={wrapRef}>
-      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="今日交易趋势，收款充值与出款的累计曲线">
-        <title>今日交易趋势</title>
+      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${title}，收款充值与出款的累计曲线`}>
+        <title>{title}</title>
         {ticks.map((tick) => {
           const y = yAt(yMax * tick);
           return (

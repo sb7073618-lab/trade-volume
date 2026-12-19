@@ -53,6 +53,10 @@ describe("服务", { concurrency: 1 }, () => {
       assert.match(html, /收款充值交易量/);
       assert.match(html, /出款交易量/);
       assert.match(html, /点击刷新/);
+      assert.match(html, /今天/);
+      assert.match(html, /昨天/);
+      assert.match(html, /前天/);
+      assert.match(html, /日期选择/);
       assert.match(html, /0\.00 USDT/);
       assert.equal(html.includes("/admin"), false);
       assert.equal(html.includes("请设置名称"), false);
@@ -72,6 +76,24 @@ describe("服务", { concurrency: 1 }, () => {
       assert.equal(body.series.at(-1).inflow, 0);
       assert.equal(body.series.at(-1).outflow, 0);
       assertNoWalletLeak(body);
+    });
+
+    it("公开接口支持北京时间历史日期，并拒绝无效或未来日期", async () => {
+      const todayBody = await live();
+      assert.equal(typeof todayBody.date, "string");
+      assert.equal(todayBody.isToday, true);
+      const [year, month, day] = todayBody.date.split("-").map(Number);
+      const y = new Date(Date.UTC(year, month - 1, day) - 86_400_000).toISOString().slice(0, 10);
+      const historical = await fetch(`${base}/api/live?date=${y}`, { cache: "no-store" });
+      assert.equal(historical.status, 200);
+      const historyBody = await historical.json();
+      assert.equal(historyBody.date, y);
+      assert.equal(historyBody.isToday, false);
+      assertNoWalletLeak(historyBody);
+      const invalid = await fetch(`${base}/api/live?date=2026-13-40`, { cache: "no-store" });
+      assert.equal(invalid.status, 400);
+      const future = await fetch(`${base}/api/live?date=2099-01-01`, { cache: "no-store" });
+      assert.equal(future.status, 400);
     });
   });
 
