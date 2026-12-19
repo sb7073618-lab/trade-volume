@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { GuaranteeAdmin } from "@/components/GuaranteeAdmin";
 import { formatAmount } from "@/lib/format";
 import type { AddressMode, AdminAddress, AdminState, DisplaySettings } from "@/lib/types";
 import { visibleLogo } from "@/lib/validators";
@@ -443,6 +444,8 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
             </button>
           </div>
         </form>
+
+        <GuaranteeAdmin busy={busy} onBusy={setBusy} onMessage={setMessage} />
       </div>
     </main>
   );

@@ -58,6 +58,7 @@ describe("服务", { concurrency: 1 }, () => {
       assert.match(html, /前天/);
       assert.match(html, /日期选择/);
       assert.match(html, /出款订单查询/);
+      assert.match(html, /担保验证/);
       assert.match(html, /0\.00 USDT/);
       assert.equal(html.includes("/admin"), false);
       assert.equal(html.includes("请设置名称"), false);
