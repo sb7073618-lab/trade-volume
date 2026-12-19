@@ -6,11 +6,13 @@ import { GET as stateGet } from "../src/app/api/admin/state/route";
 import { POST as ipPost } from "../src/app/api/admin/security/ip/route";
 import { POST as totpSetupPost } from "../src/app/api/admin/security/totp/setup/route";
 import { POST as totpEnablePost } from "../src/app/api/admin/security/totp/enable/route";
+import { POST as totpDisablePost } from "../src/app/api/admin/security/totp/disable/route";
 import { POST as opPasswordPost } from "../src/app/api/admin/security/operation-password/route";
 import {
   adminIpAllowed,
   hashOperationPassword,
   loadAdminSecurity,
+  OPERATION_PASSWORD_CURRENT_WRONG_MESSAGE,
   resetAdminSecurityDefaults,
   saveIpWhitelist,
   verifyOperationPassword,
@@ -285,6 +287,28 @@ describe("后台安全接口", { concurrency: 1 }, () => {
     assert.equal(wrongTotp.status, 401);
     const withTotp = await login(ip, ADMIN_PASS, totpCode(enabled.totpSecret));
     assert.equal(withTotp.status, 200);
+
+    const disableCookie = sessionCookie(withTotp);
+    const badDisable = await totpDisablePost(
+      ipRequest("http://localhost/api/admin/security/totp/disable", ip, {
+        method: "POST",
+        headers: writeHeaders(ip, disableCookie),
+        body: JSON.stringify({ code: "000000" }),
+      }),
+    );
+    assert.equal(badDisable.status, 400);
+
+    const disable = await totpDisablePost(
+      ipRequest("http://localhost/api/admin/security/totp/disable", ip, {
+        method: "POST",
+        headers: writeHeaders(ip, disableCookie),
+        body: JSON.stringify({ code: totpCode(enabled.totpSecret) }),
+      }),
+    );
+    assert.equal(disable.status, 200);
+    const disabledTotp = await loadAdminSecurity();
+    assert.equal(disabledTotp.totpEnabled, false);
+    assert.equal(disabledTotp.totpSecret, "");
   });
 
   it("启用操作密码后，修改类接口必须校验请求头", async () => {
@@ -359,5 +383,72 @@ describe("后台安全接口", { concurrency: 1 }, () => {
       ipRequest("http://localhost/api/admin/state", ip, { headers: { cookie, "cf-connecting-ip": ip } }),
     );
     assert.equal(readOk.status, 200);
+
+    const changed = await opPasswordPost(
+      ipRequest("http://localhost/api/admin/security/operation-password", ip, {
+        method: "POST",
+        headers: writeHeaders(ip, cookie),
+        body: JSON.stringify({
+          currentOperationPassword: "operate-1",
+          nextOperationPassword: "operate-2",
+        }),
+      }),
+    );
+    assert.equal(changed.status, 200);
+    const changedRecord = await loadAdminSecurity();
+    assert.equal(verifyOperationPassword("operate-2", changedRecord.operationPasswordHash), true);
+    assert.equal(verifyOperationPassword("operate-1", changedRecord.operationPasswordHash), false);
+
+    const staleHeader = await settingsPost(
+      ipRequest("http://localhost/api/admin/settings", ip, {
+        method: "POST",
+        headers: writeHeaders(ip, cookie, { "x-operation-password": "operate-1" }),
+        body: JSON.stringify({ title: "", subtitle: "", logoUrl: "", currency: "USDT", decimals: 2 }),
+      }),
+    );
+    assert.equal(staleHeader.status, 403);
+    assert.equal(((await staleHeader.json()) as { error?: string }).error, "操作密码错误");
+
+    const nextHeader = await settingsPost(
+      ipRequest("http://localhost/api/admin/settings", ip, {
+        method: "POST",
+        headers: writeHeaders(ip, cookie, { "x-operation-password": "operate-2" }),
+        body: JSON.stringify({ title: "", subtitle: "", logoUrl: "", currency: "USDT", decimals: 2 }),
+      }),
+    );
+    assert.equal(nextHeader.status, 200);
+
+    const wrongCurrent = await opPasswordPost(
+      ipRequest("http://localhost/api/admin/security/operation-password", ip, {
+        method: "POST",
+        headers: writeHeaders(ip, cookie),
+        body: JSON.stringify({
+          currentOperationPassword: "operate-1",
+          nextOperationPassword: "operate-3",
+        }),
+      }),
+    );
+    assert.equal(wrongCurrent.status, 403);
+    assert.equal(((await wrongCurrent.json()) as { error?: string }).error, OPERATION_PASSWORD_CURRENT_WRONG_MESSAGE);
+
+    const disabled = await opPasswordPost(
+      ipRequest("http://localhost/api/admin/security/operation-password", ip, {
+        method: "POST",
+        headers: writeHeaders(ip, cookie),
+        body: JSON.stringify({ currentOperationPassword: "operate-2", disable: true }),
+      }),
+    );
+    assert.equal(disabled.status, 200);
+    const disabledRecord = await loadAdminSecurity();
+    assert.equal(disabledRecord.operationPasswordHash, "");
+
+    const afterDisable = await settingsPost(
+      ipRequest("http://localhost/api/admin/settings", ip, {
+        method: "POST",
+        headers: writeHeaders(ip, cookie),
+        body: JSON.stringify({ title: "", subtitle: "", logoUrl: "", currency: "USDT", decimals: 2 }),
+      }),
+    );
+    assert.equal(afterDisable.status, 200);
   });
 });

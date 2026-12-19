@@ -11,7 +11,7 @@ export const runtime = "nodejs";
 
 export async function POST(req: Request) {
   try {
-    await requireAdmin(req, true);
+    await requireAdmin(req, true, { operationPassword: false });
     const body = (await readBody(req)) as {
       currentLoginPassword?: unknown;
       currentOperationPassword?: unknown;

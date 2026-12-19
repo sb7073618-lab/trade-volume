@@ -19,7 +19,11 @@ export function operationPasswordEnabled(): boolean {
 }
 
 function skipOperationPassword(url: string): boolean {
-  return url.includes("/api/admin/login") || url.includes("/api/admin/logout");
+  return (
+    url.includes("/api/admin/login") ||
+    url.includes("/api/admin/logout") ||
+    url.includes("/api/admin/security/operation-password")
+  );
 }
 
 export async function adminFetch(url: string, init: RequestInit = {}): Promise<Response> {

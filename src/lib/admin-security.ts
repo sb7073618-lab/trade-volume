@@ -16,6 +16,7 @@ export const OPERATION_PASSWORD_MIN = 6;
 export const OPERATION_PASSWORD_MAX = 200;
 export const OPERATION_PASSWORD_REQUIRED_MESSAGE = "请输入操作密码";
 export const OPERATION_PASSWORD_WRONG_MESSAGE = "操作密码错误";
+export const OPERATION_PASSWORD_CURRENT_WRONG_MESSAGE = "当前操作密码错误";
 
 const SCRYPT_KEYLEN = 32;
 const OP_WINDOW_MS = 15 * 60 * 1000;
@@ -321,7 +322,7 @@ export async function saveOperationPassword(input: {
   }
   const current = typeof input.currentOperationPassword === "string" ? input.currentOperationPassword : "";
   if (!verifyOperationPassword(current, record.operationPasswordHash)) {
-    throw new HttpError(403, OPERATION_PASSWORD_WRONG_MESSAGE);
+    throw new HttpError(403, OPERATION_PASSWORD_CURRENT_WRONG_MESSAGE);
   }
   if (disable) {
     await sql(`update admin_security set operation_password_hash = '', updated_at = now() where id = 1`);
