@@ -486,6 +486,8 @@ async function postJson(url: string, body: unknown): Promise<AdminState> {
     body: JSON.stringify(body),
   });
   const data = (await response.json().catch(() => ({}))) as AdminState & { error?: string };
-  if (!response.ok) throw new Error(data.error || "保存失败");
+  if (!response.ok) {
+    throw new Error(response.status === 429 ? data.error || "请求过于频繁，请稍后再试" : data.error || "保存失败");
+  }
   return data;
 }

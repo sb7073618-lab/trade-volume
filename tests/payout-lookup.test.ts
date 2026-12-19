@@ -12,6 +12,7 @@ import {
 import { dayKey } from "../src/lib/shanghai";
 import { transferKey } from "../src/lib/tron";
 import { HttpError } from "../src/lib/validators";
+import { resetRateLimitState } from "../src/lib/rate-limit";
 import { saveExcludeInternal } from "../src/lib/volume";
 
 const PLATFORM = "TLUULRDEkQXcM4LLutbuoBUfkNVUKZSWua";
@@ -108,6 +109,7 @@ describe("出款订单查询参数", () => {
 
 describe("出款订单查询", { concurrency: 1 }, () => {
   before(async () => {
+    resetRateLimitState();
     await sql("select 1");
   });
 

@@ -6,7 +6,7 @@
     "build": "next build && node scripts/migrate.mjs",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test --test-concurrency=1 tests/volume.test.ts tests/sync.test.ts tests/trongrid.test.ts tests/history.test.ts tests/payout-lookup.test.ts tests/guarantee.test.ts"
+    "test": "tsx --test --test-concurrency=1 tests/volume.test.ts tests/sync.test.ts tests/trongrid.test.ts tests/history.test.ts tests/payout-lookup.test.ts tests/guarantee.test.ts tests/rate-limit.test.ts tests/security.test.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.2.17",

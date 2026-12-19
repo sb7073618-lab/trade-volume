@@ -1,22 +1,33 @@
 import type { NextConfig } from "next";
+import { adminPrivacyHeaders, securityHeaderEntries } from "./src/lib/security-headers";
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   devIndicators: false,
   serverExternalPackages: ["@electric-sql/pglite", "pg"],
   async headers() {
+    const security = securityHeaderEntries(process.env.NODE_ENV === "production");
+    const adminPrivacy = adminPrivacyHeaders();
     return [
       {
+        source: "/:path*",
+        headers: security,
+      },
+      {
         source: "/admin",
-        headers: [{ key: "Cache-Control", value: "no-store" }],
+        headers: adminPrivacy,
       },
       {
         source: "/admin/:path*",
-        headers: [{ key: "Cache-Control", value: "no-store" }],
+        headers: adminPrivacy,
       },
       {
         source: "/api/:path*",
         headers: [{ key: "Cache-Control", value: "no-store" }],
+      },
+      {
+        source: "/api/admin/:path*",
+        headers: adminPrivacy,
       },
     ];
   },
