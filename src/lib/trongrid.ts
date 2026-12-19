@@ -26,7 +26,7 @@ export async function fetchAddressTransfers(options: {
 }): Promise<ChainTransfer[]> {
   if (!isTronAddress(options.address)) throw new TronGridError("地址无效");
   const fetchImpl = options.fetchImpl ?? fetch;
-  const pageDelayMs = options.pageDelayMs ?? (options.apiKey.trim() !== "" ? 40 : 280);
+  const pageDelayMs = options.pageDelayMs ?? (options.apiKey.trim() !== "" ? 120 : 280);
   const found: ChainTransfer[] = [];
   let fingerprint = "";
   for (let page = 0; page < MAX_PAGES; page += 1) {

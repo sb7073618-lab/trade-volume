@@ -1,5 +1,6 @@
 export const STALE_MS = 60_000;
 export const REFRESH_COOLDOWN_MS = 10_000;
+export const ERROR_RETRY_MS = 20_000;
 export const SYNC_OVERLAP_MS = 3 * 60_000;
 export const INSERT_CHUNK = 250;
 
@@ -84,7 +85,17 @@ export function chunkItems<T>(items: T[], size: number): T[][] {
 
 export function keyedPace(apiKey: string): { concurrency: number; pageDelayMs: number; addressDelayMs: number } {
   if (apiKey.trim() !== "") {
-    return { concurrency: 3, pageDelayMs: 40, addressDelayMs: 0 };
+    return { concurrency: 2, pageDelayMs: 120, addressDelayMs: 60 };
   }
   return { concurrency: 1, pageDelayMs: 280, addressDelayMs: 400 };
+}
+
+export function shouldDeferSyncRetry(input: {
+  status: string;
+  lastAttemptMs: number | null;
+  nowMs: number;
+  retryMs?: number;
+}): boolean {
+  if (input.status !== "error" || input.lastAttemptMs === null) return false;
+  return input.nowMs - input.lastAttemptMs < (input.retryMs ?? ERROR_RETRY_MS);
 }

@@ -9,9 +9,11 @@ import {
   isSnapshotFresh,
   keyedPace,
   planSyncWindow,
+  shouldDeferSyncRetry,
   SYNC_OVERLAP_MS,
 } from "../src/lib/sync-plan";
 import { transferKey } from "../src/lib/tron";
+import { TronGridError } from "../src/lib/trongrid";
 import type { ChainTransfer } from "../src/lib/types";
 import {
   addAddresses,
@@ -141,8 +143,23 @@ describe("同步计划", () => {
 
   it("配置了 API Key 时提高并发并缩短间隔", () => {
     assert.deepEqual(keyedPace(""), { concurrency: 1, pageDelayMs: 280, addressDelayMs: 400 });
-    assert.deepEqual(keyedPace("abc"), { concurrency: 3, pageDelayMs: 40, addressDelayMs: 0 });
+    assert.deepEqual(keyedPace("abc"), { concurrency: 2, pageDelayMs: 120, addressDelayMs: 60 });
     assert.deepEqual(chunkItems([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
+  });
+
+  it("同步失败后短时间内不再立刻重试", () => {
+    assert.equal(
+      shouldDeferSyncRetry({ status: "error", lastAttemptMs: now - 5_000, nowMs: now }),
+      true,
+    );
+    assert.equal(
+      shouldDeferSyncRetry({ status: "error", lastAttemptMs: now - 25_000, nowMs: now }),
+      false,
+    );
+    assert.equal(
+      shouldDeferSyncRetry({ status: "ok", lastAttemptMs: now - 5_000, nowMs: now }),
+      false,
+    );
   });
 });
 
@@ -237,5 +254,41 @@ describe("后台同步与批量写入", { concurrency: 1 }, () => {
     const publicText = JSON.stringify(synced);
     assert.equal(publicText.includes(ADDRESS), false);
     assert.equal(Object.hasOwn(synced, "addresses"), false);
+  });
+
+  it("同步失败后立即读取不会再次卡住，并保留上次成功快照", async () => {
+    await resetDb();
+    calls.length = 0;
+    delayMs = 0;
+    const now = Date.now();
+    payload = [tx("f1", now - 4_000, "2500000")];
+    await addAddresses([ADDRESS], "", "both");
+    await waitForSyncIdle();
+    const ok = await getLiveSnapshot(now);
+    assert.equal(ok.inflow, 2.5);
+
+    setAddressTransferFetcher(async () => {
+      calls.push({ minTimestamp: 0, address: ADDRESS });
+      throw new TronGridError("链上接口暂时不可用");
+    });
+    const staleAt = now + 61_000;
+    const firstFail = await getLiveSnapshot(staleAt);
+    assert.ok(firstFail.syncing || firstFail.syncStatus === "error" || firstFail.inflow === 2.5);
+    await waitForSyncIdle();
+    const callsAfterFail = calls.length;
+    const started = Date.now();
+    const cached = await getLiveSnapshot(staleAt + 1_000);
+    assert.ok(Date.now() - started < 250);
+    assert.equal(cached.syncing, false);
+    assert.equal(cached.syncStatus, "error");
+    assert.equal(cached.inflow, 2.5);
+    assert.equal(calls.length, callsAfterFail);
+
+    setAddressTransferFetcher(async (options) => {
+      calls.push({ minTimestamp: options.minTimestamp, address: options.address });
+      return payload.filter(
+        (item) => item.blockTimestamp >= options.minTimestamp && item.blockTimestamp <= options.maxTimestamp,
+      );
+    });
   });
 });

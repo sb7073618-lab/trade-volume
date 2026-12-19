@@ -8,6 +8,7 @@ import {
   keyedPace,
   planSyncWindow,
   REFRESH_COOLDOWN_MS,
+  shouldDeferSyncRetry,
   STALE_MS,
 } from "@/lib/sync-plan";
 import { fetchAddressTransfers, mapPool, TronGridError } from "@/lib/trongrid";
@@ -263,7 +264,7 @@ export async function saveExcludeInternal(excludeInternal: boolean): Promise<voi
 
 export async function saveStoredApiKey(apiKey: string): Promise<void> {
   await sql("update app_settings set trongrid_api_key = $1 where id = 1", [apiKey]);
-  kickSync(Date.now());
+  kickSync(Date.now(), true);
 }
 
 export async function addAddresses(addresses: string[], note: string, mode: AddressMode): Promise<void> {
@@ -331,7 +332,7 @@ async function markSyncDirty(): Promise<void> {
          message = case when status = 'error' then '' else message end
      where id = 1`,
   );
-  kickSync(Date.now());
+  kickSync(Date.now(), true);
 }
 
 async function scheduleSyncIfNeeded(nowMs: number, manual: boolean): Promise<void> {
@@ -370,16 +371,26 @@ async function scheduleSyncIfNeeded(nowMs: number, manual: boolean): Promise<voi
     });
     if (cooling) return;
     await sql("update sync_state set last_manual_ms = $1 where id = 1", [nowMs]);
-    kickSync(nowMs);
+    kickSync(nowMs, true);
     return;
   }
-  if (fresh && !isSyncInFlight()) return;
+  if (isSyncInFlight()) return;
+  if (fresh) return;
+  if (
+    shouldDeferSyncRetry({
+      status: sync.status,
+      lastAttemptMs: nullableMs(sync.last_attempt_ms),
+      nowMs,
+    })
+  ) {
+    return;
+  }
   if (!fresh || sync.needs_full_sync !== false || sync.day_key !== key) kickSync(nowMs);
 }
 
-function kickSync(nowMs: number): void {
+function kickSync(nowMs: number, force = false): void {
   if (runtime.volumeSyncFlight) {
-    runtime.volumeSyncQueued = true;
+    if (force) runtime.volumeSyncQueued = true;
     runtime.volumeSyncing = true;
     return;
   }
@@ -391,7 +402,7 @@ function kickSync(nowMs: number): void {
       const queued = runtime.volumeSyncQueued === true;
       runtime.volumeSyncQueued = false;
       if (queued) {
-        kickSync(Date.now());
+        kickSync(Date.now(), true);
         return;
       }
       runtime.volumeSyncing = false;
