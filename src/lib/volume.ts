@@ -220,6 +220,11 @@ async function buildLive(
   };
 }
 
+export async function getDisplayTitle(): Promise<string> {
+  const rows = await sql<{ title: string }>("select title from app_settings where id = 1");
+  return rows[0]?.title ?? "";
+}
+
 export async function getLiveSnapshot(nowMs = Date.now(), options?: { refresh?: boolean }): Promise<LiveSnapshot> {
   await scheduleSyncIfNeeded(nowMs, options?.refresh === true);
   return withTx(async (query) => (await buildLive(query, nowMs)).live);

@@ -1,8 +1,9 @@
 import type { Metadata, Viewport } from "next";
+import { DEFAULT_SITE_TITLE } from "@/lib/site-title";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "实时交易量",
+  title: DEFAULT_SITE_TITLE,
   description: "TRON 链上 TRC20-USDT 当日交易量",
 };
 

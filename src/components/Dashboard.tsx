@@ -4,6 +4,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { TrendChart } from "@/components/TrendChart";
 import { formatAmount } from "@/lib/format";
 import { dayKey, dayStartMs, formatShanghaiClock, formatShanghaiDateTime } from "@/lib/shanghai";
+import { siteTitle } from "@/lib/site-title";
 import type { LiveSnapshot } from "@/lib/types";
 import { visibleLogo } from "@/lib/validators";
 
@@ -23,7 +24,7 @@ export function Dashboard({ initial }: Props) {
   const coolUntil = useRef(0);
 
   useEffect(() => {
-    document.title = data?.title.trim() || "实时交易量";
+    document.title = siteTitle(data?.title);
   }, [data?.title]);
 
   useEffect(() => {
@@ -105,7 +106,7 @@ export function Dashboard({ initial }: Props) {
 
   return (
     <main className="shell">
-      <h1 className="sr-only">{title || "实时交易量"}</h1>
+      <h1 className="sr-only">{siteTitle(title)}</h1>
       <header className={hasBrand ? "top" : "top top-plain"}>
         {hasBrand ? (
           <div className="brand">
