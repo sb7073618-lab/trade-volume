@@ -6,7 +6,7 @@
     "build": "next build && node scripts/migrate.mjs",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test tests/volume.test.ts tests/sync.test.ts"
+    "test": "tsx --test tests/volume.test.ts tests/sync.test.ts tests/trongrid.test.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.2.17",

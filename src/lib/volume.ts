@@ -3,6 +3,7 @@ import { insertTransfersBatch } from "@/lib/batch";
 import { sql, withTx, type Query } from "@/lib/db";
 import { dayKey, dayStartMs } from "@/lib/shanghai";
 import {
+  isErrorCooling,
   isRefreshCooling,
   isSnapshotFresh,
   keyedPace,
@@ -373,6 +374,15 @@ async function scheduleSyncIfNeeded(nowMs: number, manual: boolean): Promise<voi
     kickSync(nowMs);
     return;
   }
+  if (
+    isErrorCooling({
+      status: sync.status,
+      lastAttemptMs: nullableMs(sync.last_attempt_ms),
+      nowMs,
+    })
+  ) {
+    return;
+  }
   if (fresh && !isSyncInFlight()) return;
   if (!fresh || sync.needs_full_sync !== false || sync.day_key !== key) kickSync(nowMs);
 }
@@ -415,7 +425,9 @@ async function performSync(nowMs: number): Promise<void> {
   }
   const sync = await readSync(sql);
   const generation = num(sync.sync_generation);
-  const apiKey = envApiKey() || settings.storedApiKey;
+  const envKey = envApiKey();
+  const apiKey = envKey || settings.storedApiKey;
+  const keySource = envKey ? "env" : settings.storedApiKey ? "db" : "none";
   const pace = keyedPace(apiKey);
   const plan = planSyncWindow({
     dayKey: key,
@@ -427,15 +439,16 @@ async function performSync(nowMs: number): Promise<void> {
   });
   const collected: ChainTransfer[] = [];
   try {
-    const batches = await mapPool(addresses, pace.concurrency, async (item) => {
+    const batches = await mapPool(addresses, pace.concurrency, async (item, index) => {
       const rows = await fetchTransfers()({
         address: item.address,
         minTimestamp: plan.minTimestamp,
         maxTimestamp: nowMs,
         apiKey,
+        keySource,
         pageDelayMs: pace.pageDelayMs,
       });
-      if (pace.addressDelayMs > 0) await delay(pace.addressDelayMs);
+      if (pace.addressDelayMs > 0 && index < addresses.length - 1) await delay(pace.addressDelayMs);
       return rows;
     });
     for (const rows of batches) collected.push(...rows);
