@@ -1,5 +1,6 @@
 export const STALE_MS = 60_000;
 export const REFRESH_COOLDOWN_MS = 10_000;
+export const ERROR_COOLDOWN_MS = 60_000;
 export const SYNC_OVERLAP_MS = 3 * 60_000;
 export const INSERT_CHUNK = 250;
 
@@ -73,6 +74,18 @@ export function isRefreshCooling(input: {
   );
 }
 
+export function isErrorCooling(input: {
+  status: string;
+  lastAttemptMs: number | null;
+  nowMs: number;
+  cooldownMs?: number;
+}): boolean {
+  if (input.status !== "error") return false;
+  if (input.lastAttemptMs === null) return false;
+  const cooldownMs = input.cooldownMs ?? ERROR_COOLDOWN_MS;
+  return input.nowMs - input.lastAttemptMs < cooldownMs;
+}
+
 export function chunkItems<T>(items: T[], size: number): T[][] {
   if (size <= 0) throw new Error("chunk size must be positive");
   const chunks: T[][] = [];
@@ -84,7 +97,7 @@ export function chunkItems<T>(items: T[], size: number): T[][] {
 
 export function keyedPace(apiKey: string): { concurrency: number; pageDelayMs: number; addressDelayMs: number } {
   if (apiKey.trim() !== "") {
-    return { concurrency: 3, pageDelayMs: 40, addressDelayMs: 0 };
+    return { concurrency: 1, pageDelayMs: 180, addressDelayMs: 250 };
   }
-  return { concurrency: 1, pageDelayMs: 280, addressDelayMs: 400 };
+  return { concurrency: 1, pageDelayMs: 300, addressDelayMs: 400 };
 }

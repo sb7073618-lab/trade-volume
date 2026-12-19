@@ -6,6 +6,15 @@ const PAGE_LIMIT = 200;
 const MAX_PAGES = 40;
 const TIMEOUT_MS = 12_000;
 const MAX_ATTEMPTS = 6;
+const ERROR_SNIPPET_MAX = 200;
+const TRON_ADDRESS_RE = /T[1-9A-HJ-NP-Za-km-z]{33}/g;
+
+export const TRONGRID_UNAVAILABLE = "链上接口暂时不可用";
+export const TRONGRID_KEY_INVALID = "TronGrid API Key 无效或未生效";
+export const TRONGRID_RATE_LIMITED = "链上接口请求过于频繁，稍后自动重试";
+export const TRONGRID_BAD_PAYLOAD = "链上数据格式无效";
+
+export type TronGridKeySource = "env" | "db" | "none";
 
 export class TronGridError extends Error {
   constructor(message: string) {
@@ -15,25 +24,52 @@ export class TronGridError extends Error {
 }
 
 type FetchLike = typeof fetch;
+type SleepLike = (ms: number) => Promise<void>;
+
+export function tronGridErrorMessage(status: number): string {
+  if (status === 401 || status === 403) return TRONGRID_KEY_INVALID;
+  if (status === 429) return TRONGRID_RATE_LIMITED;
+  return TRONGRID_UNAVAILABLE;
+}
+
+export function resolveTronGridKeySource(apiKey: string, keySource?: TronGridKeySource): TronGridKeySource {
+  if (keySource) return keySource;
+  if (apiKey.trim() === "") return "none";
+  if ((process.env.TRONGRID_API_KEY ?? "").trim() === apiKey.trim()) return "env";
+  return "db";
+}
+
+export function sanitizeTronGridSnippet(raw: string, apiKey = ""): string {
+  let text = raw.replace(/\s+/g, " ").trim();
+  const key = apiKey.trim();
+  if (key) text = text.split(key).join("[redacted]");
+  text = text.replace(TRON_ADDRESS_RE, "[address]");
+  if (text.length > ERROR_SNIPPET_MAX) text = text.slice(0, ERROR_SNIPPET_MAX);
+  return text;
+}
 
 export async function fetchAddressTransfers(options: {
   address: string;
   minTimestamp: number;
   maxTimestamp: number;
   apiKey: string;
+  keySource?: TronGridKeySource;
   fetchImpl?: FetchLike;
   pageDelayMs?: number;
+  sleep?: SleepLike;
 }): Promise<ChainTransfer[]> {
   if (!isTronAddress(options.address)) throw new TronGridError("地址无效");
   const fetchImpl = options.fetchImpl ?? fetch;
-  const pageDelayMs = options.pageDelayMs ?? (options.apiKey.trim() !== "" ? 40 : 280);
+  const sleep = options.sleep ?? delay;
+  const keySource = resolveTronGridKeySource(options.apiKey, options.keySource);
+  const pageDelayMs = options.pageDelayMs ?? (options.apiKey.trim() !== "" ? 180 : 300);
   const found: ChainTransfer[] = [];
   let fingerprint = "";
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const url = accountTransfersUrl(options.address, options.minTimestamp, options.maxTimestamp, fingerprint);
-    const payload = await requestJson(url, options.apiKey, fetchImpl);
+    const payload = await requestJson(url, options.apiKey, keySource, fetchImpl, sleep);
     const rows = Array.isArray(payload.data) ? payload.data : null;
-    if (!rows) throw new TronGridError("链上数据格式无效");
+    if (!rows) throw new TronGridError(TRONGRID_BAD_PAYLOAD);
     for (const row of rows) {
       const transfer = readTransfer(row, options.minTimestamp, options.maxTimestamp);
       if (transfer) found.push(transfer);
@@ -41,7 +77,7 @@ export async function fetchAddressTransfers(options: {
     const next = readFingerprint(payload);
     if (!next || rows.length === 0) return found;
     fingerprint = next;
-    if (pageDelayMs > 0) await delay(pageDelayMs);
+    if (pageDelayMs > 0) await sleep(pageDelayMs);
     if (page === MAX_PAGES - 1) throw new TronGridError("当日链上记录过多，本次未能完整读取");
   }
   return found;
@@ -74,34 +110,72 @@ function accountTransfersUrl(address: string, minTimestamp: number, maxTimestamp
   return url.toString();
 }
 
-async function requestJson(url: string, apiKey: string, fetchImpl: FetchLike): Promise<Record<string, unknown>> {
+async function requestJson(
+  url: string,
+  apiKey: string,
+  keySource: TronGridKeySource,
+  fetchImpl: FetchLike,
+  sleep: SleepLike,
+): Promise<Record<string, unknown>> {
   let lastError: unknown;
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    const attemptNumber = attempt + 1;
     try {
       const headers: Record<string, string> = { accept: "application/json" };
       if (apiKey) headers["TRON-PRO-API-KEY"] = apiKey;
       const response = await fetchImpl(url, { headers, signal: controller.signal, cache: "no-store" });
       if (response.status === 429 || response.status >= 500) {
-        lastError = new TronGridError("链上接口暂时不可用");
         const body = await response.text().catch(() => "");
-        await delay(retryDelay(response, attempt, body));
+        logTronGridFailure(response.status, attemptNumber, body, apiKey, keySource);
+        lastError = new TronGridError(tronGridErrorMessage(response.status));
+        await sleep(retryDelay(response, attempt, body));
         continue;
       }
-      if (!response.ok) throw new TronGridError("链上接口暂时不可用");
+      if (!response.ok) {
+        const body = await response.text().catch(() => "");
+        logTronGridFailure(response.status, attemptNumber, body, apiKey, keySource);
+        throw new TronGridError(tronGridErrorMessage(response.status));
+      }
       const payload = (await response.json()) as unknown;
-      if (!payload || typeof payload !== "object") throw new TronGridError("链上数据格式无效");
+      if (!payload || typeof payload !== "object") throw new TronGridError(TRONGRID_BAD_PAYLOAD);
       return payload as Record<string, unknown>;
     } catch (error) {
-      if (error instanceof TronGridError && error.message === "链上数据格式无效") throw error;
+      if (error instanceof TronGridError && isTerminalTronGridError(error)) throw error;
       lastError = error;
-      if (attempt < MAX_ATTEMPTS - 1) await delay(400 * 2 ** attempt);
+      const snippet = error instanceof Error ? error.message : String(error ?? "");
+      logTronGridFailure(0, attemptNumber, snippet, apiKey, keySource);
+      if (attempt < MAX_ATTEMPTS - 1) await sleep(400 * 2 ** attempt);
     } finally {
       clearTimeout(timer);
     }
   }
-  throw lastError instanceof TronGridError ? lastError : new TronGridError("链上接口暂时不可用");
+  throw lastError instanceof TronGridError ? lastError : new TronGridError(TRONGRID_UNAVAILABLE);
+}
+
+function isTerminalTronGridError(error: TronGridError): boolean {
+  return (
+    error.message === TRONGRID_BAD_PAYLOAD ||
+    error.message === TRONGRID_KEY_INVALID ||
+    error.message === "地址无效" ||
+    error.message === "当日链上记录过多，本次未能完整读取"
+  );
+}
+
+function logTronGridFailure(
+  status: number,
+  attempt: number,
+  rawSnippet: string,
+  apiKey: string,
+  keySource: TronGridKeySource,
+): void {
+  console.error("TronGrid request failed", {
+    status,
+    attempt,
+    snippet: sanitizeTronGridSnippet(rawSnippet, apiKey),
+    keySource,
+  });
 }
 
 function readTransfer(row: unknown, minTimestamp: number, maxTimestamp: number): ChainTransfer | null {
