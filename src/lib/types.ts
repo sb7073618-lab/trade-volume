@@ -1,12 +1,6 @@
-export type MetricKey = "inflow" | "outflow";
+export type AddressMode = "both" | "inflow" | "outflow";
 
-export const METRICS: MetricKey[] = ["inflow", "outflow"];
-
-export type MetricConfig = {
-  basePerMin: number;
-  ratioPercent: number;
-  volatilityPercent: number;
-};
+export type SyncStatus = "idle" | "ok" | "error";
 
 export type DisplaySettings = {
   title: string;
@@ -29,18 +23,41 @@ export type LiveSnapshot = DisplaySettings & {
   outflow: number;
   total: number;
   series: SeriesPoint[];
-  status: "live";
+  lastSyncMs: number | null;
+  syncStatus: SyncStatus;
+  syncMessage: string;
 };
 
-export type Projection = {
-  expectedPerMin: number;
-  lowPerMin: number;
-  highPerMin: number;
-  projectedClose: number;
-  fullDayReference: number;
+export type AdminAddress = {
+  id: number;
+  address: string;
+  note: string;
+  enabled: boolean;
+  mode: AddressMode;
+  inflow: number;
+  outflow: number;
 };
 
 export type AdminState = LiveSnapshot & {
-  metrics: Record<MetricKey, MetricConfig>;
-  projection: Record<MetricKey, Projection>;
+  addresses: AdminAddress[];
+  excludeInternal: boolean;
+  apiKeyConfigured: boolean;
+  apiKeyFromEnv: boolean;
+};
+
+export type ChainTransfer = {
+  transferKey: string;
+  transactionId: string;
+  from: string;
+  to: string;
+  amountRaw: string;
+  blockTimestamp: number;
+};
+
+export type TrackedAddress = {
+  id: number;
+  address: string;
+  note: string;
+  enabled: boolean;
+  mode: AddressMode;
 };

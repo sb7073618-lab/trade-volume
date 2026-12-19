@@ -1,17 +1,15 @@
 import { NextResponse } from "next/server";
-import { passwordConfigured, readCookie, sessionValid, writeAllowed } from "@/lib/auth";
-import { getAdminState, saveSettings } from "@/lib/growth";
+import { requireAdmin } from "@/lib/guard";
 import { jsonError, readBody } from "@/lib/http";
-import { HttpError, validateSettings } from "@/lib/validators";
+import { validateSettings } from "@/lib/validators";
+import { getAdminState, saveSettings } from "@/lib/volume";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function POST(req: Request) {
   try {
-    if (!writeAllowed(req)) throw new HttpError(403, "请求被拒绝");
-    if (!passwordConfigured()) throw new HttpError(403, "管理通道尚未启用");
-    if (!(await sessionValid(readCookie(req.headers.get("cookie"))))) throw new HttpError(401, "请先登录");
+    await requireAdmin(req, true);
     const settings = validateSettings(await readBody(req));
     await saveSettings(settings);
     const state = await getAdminState(Date.now());
