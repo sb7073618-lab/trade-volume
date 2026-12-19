@@ -35,6 +35,24 @@ export function dayStartMs(key: string): number {
   return Date.UTC(year, month - 1, day, 0, 0, 0, 0) - OFFSET_MS;
 }
 
+export function dayEndMs(key: string): number {
+  return dayStartMs(key) + 86_400_000 - 1;
+}
+
+export function isDayKey(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const start = dayStartMs(value);
+  return Number.isFinite(start) && dayKey(start) === value;
+}
+
+export function shiftDayKey(key: string, deltaDays: number): string {
+  return dayKey(dayStartMs(key) + deltaDays * 86_400_000);
+}
+
+export function previousDayKey(key: string): string {
+  return shiftDayKey(key, -1);
+}
+
 export function formatShanghaiDateTime(utcMs: number): string {
   const parts = shanghaiParts(utcMs);
   return `${parts.year}-${pad(parts.month)}-${pad(parts.day)} ${pad(parts.hour)}:${pad(parts.minute)}:${pad(parts.second)}`;

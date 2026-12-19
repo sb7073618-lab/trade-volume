@@ -19,6 +19,9 @@ export type SeriesPoint = {
 
 export type LiveSnapshot = DisplaySettings & {
   nowMs: number;
+  date: string;
+  isToday: boolean;
+  finalized: boolean;
   inflow: number;
   outflow: number;
   total: number;

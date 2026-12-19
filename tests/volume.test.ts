@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { aggregateVolume, dedupeTransfers } from "../src/lib/aggregate";
 import { formatAmount } from "../src/lib/format";
-import { dayKey, dayStartMs } from "../src/lib/shanghai";
+import { dayEndMs, dayKey, dayStartMs, isDayKey, previousDayKey, shiftDayKey } from "../src/lib/shanghai";
 import { isTronAddress, rawToUsdt, transferKey } from "../src/lib/tron";
 import type { ChainTransfer, TrackedAddress } from "../src/lib/types";
-import { validateLogoUrl, validateSettings } from "../src/lib/validators";
+import { validateLogoUrl, validatePublicDate, validateSettings } from "../src/lib/validators";
 
 const DAY = "2026-12-18";
 const START = dayStartMs(DAY);
@@ -42,6 +42,14 @@ describe("北京时间", () => {
     assert.equal(dayKey(START), DAY);
     assert.equal(dayKey(START - 1), "2026-12-17");
     assert.equal(dayStartMs(dayKey(START)), START);
+    assert.equal(dayEndMs(DAY), START + 86_400_000 - 1);
+    assert.equal(dayKey(dayEndMs(DAY)), DAY);
+    assert.equal(dayKey(dayEndMs(DAY) + 1), "2026-12-19");
+    assert.equal(previousDayKey(DAY), "2026-12-17");
+    assert.equal(shiftDayKey(DAY, -2), "2026-12-16");
+    assert.equal(isDayKey(DAY), true);
+    assert.equal(isDayKey("2026-02-30"), false);
+    assert.equal(isDayKey("2026-12-18T00:00:00"), false);
   });
 });
 
@@ -119,6 +127,23 @@ describe("当日汇总", () => {
     assert.equal(result.totals.outflow, 0);
   });
 
+  it("历史自然日计入 23:59:59 的转账，不含次日零点", () => {
+    const end = dayEndMs(DAY);
+    const result = aggregateVolume(
+      [
+        tx("10", OUTSIDE, A, "1000000", START),
+        tx("11", OUTSIDE, A, "2000000", end),
+        tx("12", OUTSIDE, A, "4000000", end + 1),
+      ],
+      [addr(1, A)],
+      true,
+      START,
+      end,
+    );
+    assert.equal(result.totals.inflow, 3);
+    assert.equal(result.series.at(-1)?.label, "23:59");
+  });
+
   it("没有计入的转账时合计为 0", () => {
     const result = aggregateVolume([], [addr(1, A)], true, START, NOW);
     assert.equal(result.totals.total, 0);
@@ -138,5 +163,14 @@ describe("展示校验", () => {
     });
     assert.equal(settings.title, "");
     assert.equal(settings.currency, "USDT");
+  });
+
+  it("公开日期只接受北京时间的有效日历日，且不能是未来", () => {
+    const now = START + 3 * 60 * 60 * 1000;
+    assert.equal(validatePublicDate(null, now), DAY);
+    assert.equal(validatePublicDate("2026-12-17", now), "2026-12-17");
+    assert.throws(() => validatePublicDate("2026-12-19", now));
+    assert.throws(() => validatePublicDate("2026-13-01", now));
+    assert.throws(() => validatePublicDate("yesterday", now));
   });
 });
