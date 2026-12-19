@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { TrendChart } from "@/components/TrendChart";
 import { formatAmount } from "@/lib/format";
 import { dayKey, dayStartMs, formatShanghaiClock, formatShanghaiDateTime } from "@/lib/shanghai";
@@ -10,10 +10,10 @@ import { visibleLogo } from "@/lib/validators";
 type Props = { initial: LiveSnapshot | null };
 
 const REFRESH_COOLDOWN_MS = 10_000;
+const SYNC_POLL_MS = 1_500;
 
 export function Dashboard({ initial }: Props) {
   const [data, setData] = useState<LiveSnapshot | null>(initial);
-  const [clock, setClock] = useState(initial?.nowMs ?? 0);
   const [loading, setLoading] = useState(false);
   const [cooling, setCooling] = useState(false);
   const [error, setError] = useState(initial ? initial.syncMessage : "数据暂时无法读取，请稍后重试");
@@ -21,12 +21,6 @@ export function Dashboard({ initial }: Props) {
   const offsetRef = useRef(initial ? initial.nowMs - Date.now() : 0);
   const inflight = useRef(false);
   const coolUntil = useRef(0);
-  const hasClock = Boolean(initial) || clock !== 0;
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setClock(Date.now() + offsetRef.current), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   useEffect(() => {
     document.title = data?.title.trim() || "实时交易量";
@@ -35,6 +29,19 @@ export function Dashboard({ initial }: Props) {
   useEffect(() => {
     setLogoOk(true);
   }, [data?.logoUrl]);
+
+  async function pull(manual: boolean): Promise<LiveSnapshot | null> {
+    const response = await fetch(manual ? "/api/live/refresh" : "/api/live", {
+      method: manual ? "POST" : "GET",
+      cache: "no-store",
+    });
+    if (!response.ok) throw new Error("failed");
+    const next = (await response.json()) as LiveSnapshot;
+    offsetRef.current = next.nowMs - Date.now();
+    setData(next);
+    setError(next.syncStatus === "error" ? next.syncMessage || "链上数据暂时无法读取" : "");
+    return next;
+  }
 
   async function refresh(manual: boolean) {
     if (inflight.current) return;
@@ -47,16 +54,13 @@ export function Dashboard({ initial }: Props) {
       window.setTimeout(() => setCooling(false), REFRESH_COOLDOWN_MS);
     }
     try {
-      const response = await fetch(manual ? "/api/live/refresh" : "/api/live", {
-        method: manual ? "POST" : "GET",
-        cache: "no-store",
-      });
-      if (!response.ok) throw new Error("failed");
-      const next = (await response.json()) as LiveSnapshot;
-      offsetRef.current = next.nowMs - Date.now();
-      setData(next);
-      setClock(next.nowMs);
-      setError(next.syncStatus === "error" ? next.syncMessage || "链上数据暂时无法读取" : "");
+      let next = await pull(manual);
+      if (manual) setLoading(false);
+      const deadline = Date.now() + 20_000;
+      while (next?.syncing && Date.now() < deadline) {
+        await wait(SYNC_POLL_MS);
+        next = await pull(false);
+      }
     } catch {
       setError("数据同步失败，请稍后重试");
     } finally {
@@ -69,6 +73,12 @@ export function Dashboard({ initial }: Props) {
     const timer = window.setInterval(() => void refresh(false), 60_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!data?.syncing) return;
+    const timer = window.setInterval(() => void refresh(false), SYNC_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [data?.syncing]);
 
   useEffect(() => {
     const estimate = Date.now() + offsetRef.current;
@@ -90,6 +100,7 @@ export function Dashboard({ initial }: Props) {
   const inflowShare = total > 0 ? Math.round((inflow / total) * 100) : 0;
   const outflowShare = total > 0 ? Math.round((outflow / total) * 100) : 0;
   const syncFailed = Boolean(error) || data?.syncStatus === "error";
+  const syncing = Boolean(data?.syncing) || loading;
   const lastSync = data?.lastSyncMs ?? null;
 
   return (
@@ -110,12 +121,9 @@ export function Dashboard({ initial }: Props) {
         <div className="status-block">
           <span className={syncFailed ? "pill warn" : "pill"}>
             <i className="dot" />
-            {syncFailed ? "同步异常" : "实时运行"}
+            {syncFailed ? "同步异常" : syncing ? "正在同步" : "实时运行"}
           </span>
-          <p className="clock-line">
-            北京时间（UTC+8）
-            <span className="num">{hasClock ? formatShanghaiDateTime(clock) : "—"}</span>
-          </p>
+          <LiveClock offsetMs={offsetRef.current} fallbackMs={data?.nowMs ?? 0} />
           <p className="subclock">
             最后刷新
             <span className="num">{lastSync ? formatShanghaiClock(lastSync) : "—"}</span>
@@ -202,6 +210,24 @@ export function Dashboard({ initial }: Props) {
   );
 }
 
+const LiveClock = memo(function LiveClock({ offsetMs, fallbackMs }: { offsetMs: number; fallbackMs: number }) {
+  const [clock, setClock] = useState(fallbackMs);
+  const hasClock = fallbackMs !== 0 || clock !== 0;
+
+  useEffect(() => {
+    setClock(Date.now() + offsetMs);
+    const timer = window.setInterval(() => setClock(Date.now() + offsetMs), 1000);
+    return () => window.clearInterval(timer);
+  }, [offsetMs]);
+
+  return (
+    <p className="clock-line">
+      北京时间（UTC+8）
+      <span className="num">{hasClock ? formatShanghaiDateTime(clock) : "—"}</span>
+    </p>
+  );
+});
+
 function AnimatedAmount({ value, currency, decimals }: { value: number; currency: string; decimals: 0 | 2 }) {
   const shown = useAnimatedNumber(value);
   return <>{formatAmount(shown, currency, decimals)}</>;
@@ -236,4 +262,8 @@ function useAnimatedNumber(target: number): number {
     return () => cancelAnimationFrame(frame);
   }, [target]);
   return display;
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
 }

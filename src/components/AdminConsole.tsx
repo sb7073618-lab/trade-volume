@@ -19,19 +19,25 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
   const [apiKey, setApiKey] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      void fetch("/api/admin/state", { cache: "no-store" })
-        .then(async (response) => {
-          if (!response.ok) return;
-          const next = (await response.json()) as AdminState;
-          setLive(next);
-        })
-        .catch(() => undefined);
-    }, 20000);
-    return () => window.clearInterval(timer);
-  }, []);
+    let cancelled = false;
+    async function poll() {
+      try {
+        const response = await fetch("/api/admin/state", { cache: "no-store" });
+        if (!response.ok || cancelled) return;
+        const next = (await response.json()) as AdminState;
+        setLive((current) => mergeAdminPoll(current, next));
+      } catch {
+        undefined;
+      }
+    }
+    const delay = live.syncing ? 1500 : 20000;
+    const timer = window.setInterval(() => void poll(), delay);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [live.syncing]);
 
   function applyState(next: AdminState, note: string) {
     setLive(next);
@@ -52,7 +58,7 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
     event.preventDefault();
     await run("地址已添加", async () => {
       const next = await postJson("/api/admin/addresses", draft);
-      applyState(next, "地址已添加，并已按当日链上流水重新汇总");
+      applyState(next, next.syncing ? "地址已添加，正在同步当日链上流水" : "地址已添加，并已按当日链上流水重新汇总");
       setDraft({ addresses: "", note: "", mode: "both" });
     });
   }
@@ -66,14 +72,14 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
         enabled: item.enabled,
         mode: item.mode,
       });
-      applyState(next, "地址已更新");
+      applyState(next, next.syncing ? "地址已更新，正在同步当日链上流水" : "地址已更新");
     });
   }
 
   async function removeAddress(id: number) {
     await run("地址已删除", async () => {
       const next = await postJson("/api/admin/addresses/delete", { id });
-      applyState(next, "地址已删除");
+      applyState(next, next.syncing ? "地址已删除，正在同步当日链上流水" : "地址已删除");
     });
   }
 
@@ -96,7 +102,7 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
   async function testSync() {
     await run("同步完成", async () => {
       const next = await postJson("/api/admin/sync", {});
-      applyState(next, next.syncStatus === "error" ? next.syncMessage || "同步未完成" : "已完成当日链上同步");
+      applyState(next, next.syncing ? "正在同步当日链上流水" : next.syncStatus === "error" ? next.syncMessage || "同步未完成" : "已完成当日链上同步");
     });
   }
 
@@ -191,9 +197,11 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
           <p className="help">
             {live.syncStatus === "error"
               ? live.syncMessage || "链上数据暂时无法读取"
-              : live.addresses.some((item) => item.enabled)
-                ? "以上为已启用地址当日真实链上流水之和。"
-                : "尚未启用地址时，首页显示 0.00 USDT。"}
+              : live.syncing
+                ? "正在后台同步当日链上流水，页面可继续操作。"
+                : live.addresses.some((item) => item.enabled)
+                  ? "以上为已启用地址当日真实链上流水之和。"
+                  : "尚未启用地址时，首页显示 0.00 USDT。"}
           </p>
         </section>
 
@@ -438,6 +446,24 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
       </div>
     </main>
   );
+}
+
+function mergeAdminPoll(current: AdminState, next: AdminState): AdminState {
+  const local = new Map(current.addresses.map((item) => [item.id, item]));
+  return {
+    ...next,
+    addresses: next.addresses.map((item) => {
+      const draft = local.get(item.id);
+      if (!draft) return item;
+      return {
+        ...item,
+        address: draft.address,
+        note: draft.note,
+        enabled: draft.enabled,
+        mode: draft.mode,
+      };
+    }),
+  };
 }
 
 function pickSettings(state: AdminState): DisplaySettings {
