@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "实时交易量",
-  description: "实时交易量展示",
+  description: "TRON 链上 TRC20-USDT 当日交易量",
 };
 
 export const viewport: Viewport = {

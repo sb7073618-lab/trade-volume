@@ -1,4 +1,4 @@
-import type { DisplaySettings, MetricConfig, MetricKey } from "@/lib/types";
+import type { DisplaySettings } from "@/lib/types";
 
 export class HttpError extends Error {
   status: number;
@@ -62,50 +62,6 @@ export function validateSettings(input: unknown): DisplaySettings {
     currency: cleanText(body.currency, 12, "货币单位", false),
     decimals,
   };
-}
-
-function validateMetric(input: unknown, label: string): MetricConfig {
-  if (!input || typeof input !== "object") throw new HttpError(400, `${label}格式无效`);
-  const body = input as Record<string, unknown>;
-  const basePerMin = asNumber(body.basePerMin);
-  const ratioPercent = asNumber(body.ratioPercent);
-  const volatilityPercent = asNumber(body.volatilityPercent);
-  if (!Number.isFinite(basePerMin) || basePerMin < 0 || basePerMin > 1000000000) {
-    throw new HttpError(400, `${label}的每分钟基础增量无效`);
-  }
-  if (!Number.isFinite(ratioPercent) || ratioPercent < 0 || ratioPercent > 10000) {
-    throw new HttpError(400, `${label}的上升比例无效`);
-  }
-  if (!Number.isFinite(volatilityPercent) || volatilityPercent < 0 || volatilityPercent > 100) {
-    throw new HttpError(400, `${label}的随机波动幅度无效`);
-  }
-  return {
-    basePerMin: Math.round(basePerMin * 10000) / 10000,
-    ratioPercent: Math.round(ratioPercent * 10000) / 10000,
-    volatilityPercent: Math.round(volatilityPercent * 10000) / 10000,
-  };
-}
-
-export function validateMetrics(input: unknown): Record<MetricKey, MetricConfig> {
-  if (!input || typeof input !== "object") throw new HttpError(400, "增长配置格式无效");
-  const body = input as Record<string, unknown>;
-  return {
-    inflow: validateMetric(body.inflow, "收款充值交易量"),
-    outflow: validateMetric(body.outflow, "出款交易量"),
-  };
-}
-
-export function validateAmount(input: unknown): number {
-  const amount = asNumber(input);
-  if (!Number.isFinite(amount) || amount < 0 || amount > 1e15) {
-    throw new HttpError(400, "请输入有效数值");
-  }
-  return Math.round(amount * 10000) / 10000;
-}
-
-export function validateMetricKey(input: unknown): MetricKey {
-  if (input === "inflow" || input === "outflow") return input;
-  throw new HttpError(400, "未知的交易类型");
 }
 
 export function visibleLogo(url: string): string {

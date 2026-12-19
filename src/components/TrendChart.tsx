@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { formatCompact } from "@/lib/format";
+import { formatCompact, formatGrouped } from "@/lib/format";
 import type { SeriesPoint } from "@/lib/types";
 
 type Props = {
@@ -48,7 +48,7 @@ export function TrendChart({ series, currency }: Props) {
             <g key={tick}>
               <line x1={pad.l} x2={width - pad.r} y1={y} y2={y} stroke="rgba(186,214,255,0.12)" />
               <text x={pad.l - 8} y={y + 4} textAnchor="end" fill="#93a6c2" fontSize="11">
-                {formatCompact(yMax * tick)}
+                {axisLabel(yMax * tick, yMax)}
               </text>
             </g>
           );
@@ -98,6 +98,11 @@ function areaPath(points: { x: number; y: number }[], base: number): string {
   const first = points[0];
   const last = points[points.length - 1];
   return `${linePath(points)} L${last.x.toFixed(1)},${base} L${first.x.toFixed(1)},${base} Z`;
+}
+
+function axisLabel(value: number, yMax: number): string {
+  if (yMax < 10) return formatGrouped(value, 2).replace(/\.00$/, "");
+  return formatCompact(value);
 }
 
 function niceMax(value: number): number {

@@ -2,23 +2,23 @@
 
 import { useEffect, useState } from "react";
 import { formatAmount } from "@/lib/format";
-import type { AdminState, DisplaySettings, MetricConfig, MetricKey } from "@/lib/types";
+import type { AddressMode, AdminAddress, AdminState, DisplaySettings } from "@/lib/types";
 import { visibleLogo } from "@/lib/validators";
 
-const LABELS: Record<MetricKey, string> = {
-  inflow: "收款充值交易量",
-  outflow: "出款交易量",
-};
+const MODES: { value: AddressMode; label: string }[] = [
+  { value: "both", label: "双向统计" },
+  { value: "inflow", label: "仅统计收款" },
+  { value: "outflow", label: "仅统计出款" },
+];
 
 export function AdminConsole({ initial }: { initial: AdminState }) {
   const [live, setLive] = useState(initial);
   const [settings, setSettings] = useState<DisplaySettings>(pickSettings(initial));
-  const [metrics, setMetrics] = useState(initial.metrics);
   const [urlField, setUrlField] = useState(initial.logoUrl.startsWith("http") ? initial.logoUrl : "");
-  const [anchors, setAnchors] = useState<Record<MetricKey, string>>({ inflow: "", outflow: "" });
+  const [draft, setDraft] = useState({ addresses: "", note: "", mode: "both" as AddressMode });
+  const [apiKey, setApiKey] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  const [confirmReset, setConfirmReset] = useState(false);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -36,7 +36,6 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
   function applyState(next: AdminState, note: string) {
     setLive(next);
     setSettings(pickSettings(next));
-    setMetrics(next.metrics);
     setUrlField(next.logoUrl.startsWith("http") ? next.logoUrl : "");
     setMessage(note);
   }
@@ -49,27 +48,55 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
     });
   }
 
-  async function saveGrowth(event: React.FormEvent) {
+  async function addAddresses(event: React.FormEvent) {
     event.preventDefault();
-    await run("增长配置已保存，从现在起按新速度继续累计", async () => {
-      const next = await postJson("/api/admin/metrics", metrics);
-      applyState(next, "增长配置已保存，从现在起按新速度继续累计");
+    await run("地址已添加", async () => {
+      const next = await postJson("/api/admin/addresses", draft);
+      applyState(next, "地址已添加，并已按当日链上流水重新汇总");
+      setDraft({ addresses: "", note: "", mode: "both" });
     });
   }
 
-  async function saveAnchor(metric: MetricKey) {
-    await run("当前累计已修正", async () => {
-      const next = await postJson("/api/admin/anchor", { metric, value: anchors[metric] });
-      applyState(next, "当前累计已修正");
-      setAnchors((current) => ({ ...current, [metric]: "" }));
+  async function saveAddress(item: AdminAddress) {
+    await run("地址已更新", async () => {
+      const next = await postJson("/api/admin/addresses/update", {
+        id: item.id,
+        address: item.address,
+        note: item.note,
+        enabled: item.enabled,
+        mode: item.mode,
+      });
+      applyState(next, "地址已更新");
     });
   }
 
-  async function resetNow() {
-    await run("已归零，今日累计从 0 重新开始", async () => {
-      const next = await postJson("/api/admin/reset", { confirm: true });
-      applyState(next, "已归零，今日累计从 0 重新开始");
-      setConfirmReset(false);
+  async function removeAddress(id: number) {
+    await run("地址已删除", async () => {
+      const next = await postJson("/api/admin/addresses/delete", { id });
+      applyState(next, "地址已删除");
+    });
+  }
+
+  async function saveOptions(excludeInternal: boolean) {
+    await run("汇总选项已保存", async () => {
+      const next = await postJson("/api/admin/options", { excludeInternal });
+      applyState(next, "汇总选项已保存");
+    });
+  }
+
+  async function saveApiKey(event: React.FormEvent) {
+    event.preventDefault();
+    await run("API Key 已保存", async () => {
+      const next = await postJson("/api/admin/trongrid", { apiKey });
+      applyState(next, apiKey.trim() ? "API Key 已保存" : "已清除后台保存的 API Key");
+      setApiKey("");
+    });
+  }
+
+  async function testSync() {
+    await run("同步完成", async () => {
+      const next = await postJson("/api/admin/sync", {});
+      applyState(next, next.syncStatus === "error" ? next.syncMessage || "同步未完成" : "已完成当日链上同步");
     });
   }
 
@@ -101,6 +128,13 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
     reader.readAsDataURL(file);
   }
 
+  function patchAddress(id: number, patch: Partial<AdminAddress>) {
+    setLive((current) => ({
+      ...current,
+      addresses: current.addresses.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+    }));
+  }
+
   const logo = visibleLogo(settings.logoUrl);
 
   return (
@@ -108,7 +142,7 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
       <header className="admin-top">
         <div>
           <h1>配置管理</h1>
-          <p className="quiet">修改保存后立即作用于展示页。已累计的数值不会因为调整速度而重算。</p>
+          <p className="quiet">首页数字来自已启用地址在北京时间当日的 TRC20-USDT 链上流水，保存后立即重新汇总。</p>
         </div>
         <div className="admin-actions">
           <a className="text-btn" href="/">
@@ -130,6 +164,189 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
       </p>
 
       <div className="stack">
+        <section className="panel">
+          <div className="panel-head">
+            <h2>当日汇总</h2>
+            <button className="btn" type="button" disabled={busy} onClick={() => void testSync()}>
+              测试同步
+            </button>
+          </div>
+          <div className="preview-grid">
+            <article className="preview-card">
+              <h3>今日总交易量</h3>
+              <p>
+                <strong className="num">{formatAmount(live.total, live.currency, live.decimals)}</strong>
+              </p>
+            </article>
+            <article className="preview-card">
+              <h3>收款充值 / 出款</h3>
+              <p>
+                收款 <strong className="num">{formatAmount(live.inflow, live.currency, live.decimals)}</strong>
+              </p>
+              <p>
+                出款 <strong className="num">{formatAmount(live.outflow, live.currency, live.decimals)}</strong>
+              </p>
+            </article>
+          </div>
+          <p className="help">
+            {live.syncStatus === "error"
+              ? live.syncMessage || "链上数据暂时无法读取"
+              : live.addresses.some((item) => item.enabled)
+                ? "以上为已启用地址当日真实链上流水之和。"
+                : "尚未启用地址时，首页显示 0.00 USDT。"}
+          </p>
+        </section>
+
+        <form className="panel" onSubmit={(event) => void addAddresses(event)}>
+          <h2>TRON 地址</h2>
+          <p className="help">
+            每行一个地址，也可以一次粘贴多行。地址只保存在服务端，首页和公开接口不会返回地址、备注或交易哈希。默认双向统计：转入计入收款充值，转出计入出款。
+          </p>
+          <label className="field" style={{ marginTop: 14 }}>
+            地址
+            <textarea
+              value={draft.addresses}
+              rows={4}
+              spellCheck={false}
+              placeholder="T 开头的 34 位地址，可粘贴多行"
+              onChange={(event) => setDraft({ ...draft, addresses: event.target.value })}
+            />
+          </label>
+          <div className="grid-2" style={{ marginTop: 14 }}>
+            <label className="field">
+              备注
+              <input
+                value={draft.note}
+                maxLength={40}
+                placeholder="可选"
+                onChange={(event) => setDraft({ ...draft, note: event.target.value })}
+              />
+            </label>
+            <label className="field">
+              统计方式
+              <select
+                value={draft.mode}
+                onChange={(event) => setDraft({ ...draft, mode: event.target.value as AddressMode })}
+              >
+                {MODES.map((mode) => (
+                  <option key={mode.value} value={mode.value}>
+                    {mode.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div className="row-actions" style={{ marginTop: 14 }}>
+            <button className="btn primary" type="submit" disabled={busy}>
+              添加地址
+            </button>
+          </div>
+          <div className="address-list">
+            {live.addresses.length === 0 ? <p className="quiet">还没有配置地址。</p> : null}
+            {live.addresses.map((item) => (
+              <article className="address-row" key={item.id}>
+                <div className="grid-2">
+                  <label className="field">
+                    地址
+                    <input
+                      value={item.address}
+                      spellCheck={false}
+                      onChange={(event) => patchAddress(item.id, { address: event.target.value.trim() })}
+                    />
+                  </label>
+                  <label className="field">
+                    备注
+                    <input
+                      value={item.note}
+                      maxLength={40}
+                      onChange={(event) => patchAddress(item.id, { note: event.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    统计方式
+                    <select
+                      value={item.mode}
+                      onChange={(event) => patchAddress(item.id, { mode: event.target.value as AddressMode })}
+                    >
+                      {MODES.map((mode) => (
+                        <option key={mode.value} value={mode.value}>
+                          {mode.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field check-field">
+                    <span>
+                      <input
+                        type="checkbox"
+                        checked={item.enabled}
+                        onChange={(event) => patchAddress(item.id, { enabled: event.target.checked })}
+                      />
+                      启用统计
+                    </span>
+                  </label>
+                </div>
+                <p className="quiet">
+                  当日收款 {formatAmount(item.inflow, live.currency, live.decimals)} · 当日出款{" "}
+                  {formatAmount(item.outflow, live.currency, live.decimals)}
+                </p>
+                <div className="row-actions">
+                  <button className="btn" type="button" disabled={busy} onClick={() => void saveAddress(item)}>
+                    保存
+                  </button>
+                  <button className="btn danger" type="button" disabled={busy} onClick={() => void removeAddress(item.id)}>
+                    删除
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </form>
+
+        <section className="panel">
+          <h2>汇总选项</h2>
+          <label className="field check-field" style={{ marginTop: 14 }}>
+            <span>
+              <input
+                type="checkbox"
+                checked={live.excludeInternal}
+                disabled={busy}
+                onChange={(event) => void saveOptions(event.target.checked)}
+              />
+              排除已配置地址之间的内部互转
+            </span>
+          </label>
+          <p className="help">开启后，转出方和转入方都在已配置地址中的转账不计入收款或出款，避免多地址归集时重复计算。同一笔交易按交易标识去重。</p>
+        </section>
+
+        <form className="panel" onSubmit={(event) => void saveApiKey(event)}>
+          <h2>TronGrid API Key</h2>
+          <p className="help">
+            可选。未配置时使用公开接口。
+            {live.apiKeyFromEnv
+              ? " 当前已使用环境变量中的 Key。"
+              : live.apiKeyConfigured
+                ? " 后台已保存 Key，页面不会回显。"
+                : " 当前未配置 Key。"}
+          </p>
+          <label className="field" style={{ marginTop: 14 }}>
+            API Key
+            <input
+              type="password"
+              value={apiKey}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={live.apiKeyConfigured ? "留空并保存可清除后台 Key" : "可选"}
+              onChange={(event) => setApiKey(event.target.value)}
+            />
+          </label>
+          <div className="row-actions" style={{ marginTop: 14 }}>
+            <button className="btn primary" type="submit" disabled={busy}>
+              保存 API Key
+            </button>
+          </div>
+        </form>
+
         <form className="panel" onSubmit={(event) => void saveSettings(event)}>
           <h2>页面展示设置</h2>
           <div className="grid-2" style={{ marginTop: 16 }}>
@@ -218,125 +435,7 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
             </button>
           </div>
         </form>
-
-        <form className="panel" onSubmit={(event) => void saveGrowth(event)}>
-          <h2>增长配置</h2>
-          <p className="help">
-            上升比例按百分比计算，100 表示按基础增量原速增长，0 表示暂停增长。保存后从这一刻起按新速度继续累计，已经产生的数值不会突然变大或变小。每一分钟的随机波动在服务端固定记录，重复刷新不会跳变。
-          </p>
-          <div className="grid-2" style={{ marginTop: 16 }}>
-            {(["inflow", "outflow"] as MetricKey[]).map((metric) => (
-              <fieldset key={metric} style={{ border: "1px solid rgba(186,214,255,0.16)", borderRadius: 16, padding: 14 }}>
-                <legend>{LABELS[metric]}</legend>
-                <div className="stack">
-                  <NumberField
-                    label="每分钟基础增量"
-                    value={metrics[metric].basePerMin}
-                    onChange={(value) => updateMetric(setMetrics, metric, { basePerMin: value })}
-                  />
-                  <NumberField
-                    label="上升比例（%）"
-                    value={metrics[metric].ratioPercent}
-                    onChange={(value) => updateMetric(setMetrics, metric, { ratioPercent: value })}
-                  />
-                  <NumberField
-                    label="随机波动幅度（±%）"
-                    value={metrics[metric].volatilityPercent}
-                    onChange={(value) => updateMetric(setMetrics, metric, { volatilityPercent: value })}
-                  />
-                </div>
-              </fieldset>
-            ))}
-          </div>
-          <div className="row-actions" style={{ marginTop: 14 }}>
-            <button className="btn primary" type="submit" disabled={busy}>
-              保存增长配置
-            </button>
-          </div>
-        </form>
-
-        <section className="panel">
-          <div className="panel-head">
-            <h2>实时预览</h2>
-          </div>
-          <div className="preview-grid">
-            {(["inflow", "outflow"] as MetricKey[]).map((metric) => {
-              const current = metric === "inflow" ? live.inflow : live.outflow;
-              const projection = live.projection[metric];
-              return (
-                <article className="preview-card" key={metric}>
-                  <h3>{LABELS[metric]}</h3>
-                  <p>
-                    当前数值 <strong className="num">{formatAmount(current, live.currency, live.decimals)}</strong>
-                  </p>
-                  <p>
-                    预计每分钟增量{" "}
-                    <strong className="num">{formatAmount(projection.expectedPerMin, live.currency, live.decimals)}</strong>
-                  </p>
-                  <p>
-                    波动区间{" "}
-                    <strong className="num">
-                      {formatAmount(projection.lowPerMin, live.currency, live.decimals)} –{" "}
-                      {formatAmount(projection.highPerMin, live.currency, live.decimals)}
-                    </strong>
-                  </p>
-                  <p>
-                    预计今日收官{" "}
-                    <strong className="num">{formatAmount(projection.projectedClose, live.currency, live.decimals)}</strong>
-                  </p>
-                  <p>
-                    全天参考总量{" "}
-                    <strong className="num">{formatAmount(projection.fullDayReference, live.currency, live.decimals)}</strong>
-                  </p>
-                </article>
-              );
-            })}
-          </div>
-          <p className="help">预计今日收官按当前中枢速度延续到北京时间 24:00，不含尚未发生的随机波动。全天参考总量等于每分钟中枢增量乘以 1440。</p>
-        </section>
-
-        <section className="panel">
-          <h2>修正与归零</h2>
-          <div className="grid-2" style={{ marginTop: 16 }}>
-            {(["inflow", "outflow"] as MetricKey[]).map((metric) => (
-              <div className="field" key={metric}>
-                修正{LABELS[metric]}
-                <input
-                  inputMode="decimal"
-                  value={anchors[metric]}
-                  placeholder="输入修正后的累计数值"
-                  onChange={(event) => setAnchors({ ...anchors, [metric]: event.target.value })}
-                />
-                <button className="btn" type="button" disabled={busy} onClick={() => void saveAnchor(metric)}>
-                  保存修正
-                </button>
-              </div>
-            ))}
-          </div>
-          <div className="row-actions" style={{ marginTop: 18 }}>
-            <button className="btn danger" type="button" onClick={() => setConfirmReset(true)}>
-              立即归零重置
-            </button>
-          </div>
-        </section>
       </div>
-
-      {confirmReset ? (
-        <div className="modal" role="dialog" aria-modal="true" aria-labelledby="reset-title">
-          <div className="modal-card">
-            <h3 id="reset-title">确认立即归零</h3>
-            <p>归零后，今日收款充值与出款的累计数值会从 0 重新开始。已经展示过的历史曲线会在归零时刻出现一次修正，此操作无法撤销。</p>
-            <div className="row-actions">
-              <button className="btn" type="button" onClick={() => setConfirmReset(false)}>
-                取消
-              </button>
-              <button className="btn danger" type="button" disabled={busy} onClick={() => void resetNow()}>
-                确认归零
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
     </main>
   );
 }
@@ -349,27 +448,6 @@ function pickSettings(state: AdminState): DisplaySettings {
     currency: state.currency,
     decimals: state.decimals,
   };
-}
-
-function updateMetric(
-  setMetrics: React.Dispatch<React.SetStateAction<Record<MetricKey, MetricConfig>>>,
-  metric: MetricKey,
-  patch: Partial<MetricConfig>,
-) {
-  setMetrics((current) => ({ ...current, [metric]: { ...current[metric], ...patch } }));
-}
-
-function NumberField({ label, value, onChange }: { label: string; value: number; onChange: (value: number) => void }) {
-  return (
-    <label className="field">
-      {label}
-      <input
-        inputMode="decimal"
-        value={Number.isFinite(value) ? String(value) : ""}
-        onChange={(event) => onChange(event.target.value === "" ? 0 : Number(event.target.value))}
-      />
-    </label>
-  );
 }
 
 async function postJson(url: string, body: unknown): Promise<AdminState> {

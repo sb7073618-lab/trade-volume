@@ -9,15 +9,18 @@ import { visibleLogo } from "@/lib/validators";
 
 type Props = { initial: LiveSnapshot | null };
 
+const REFRESH_COOLDOWN_MS = 10_000;
+
 export function Dashboard({ initial }: Props) {
   const [data, setData] = useState<LiveSnapshot | null>(initial);
   const [clock, setClock] = useState(initial?.nowMs ?? 0);
-  const [refreshedAt, setRefreshedAt] = useState(initial?.nowMs ?? 0);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(initial ? "" : "数据暂时无法读取，请稍后重试");
+  const [cooling, setCooling] = useState(false);
+  const [error, setError] = useState(initial ? initial.syncMessage : "数据暂时无法读取，请稍后重试");
   const [logoOk, setLogoOk] = useState(true);
   const offsetRef = useRef(initial ? initial.nowMs - Date.now() : 0);
   const inflight = useRef(false);
+  const coolUntil = useRef(0);
   const hasClock = Boolean(initial) || clock !== 0;
 
   useEffect(() => {
@@ -35,17 +38,25 @@ export function Dashboard({ initial }: Props) {
 
   async function refresh(manual: boolean) {
     if (inflight.current) return;
+    if (manual && Date.now() < coolUntil.current) return;
     inflight.current = true;
-    if (manual) setLoading(true);
+    if (manual) {
+      setLoading(true);
+      coolUntil.current = Date.now() + REFRESH_COOLDOWN_MS;
+      setCooling(true);
+      window.setTimeout(() => setCooling(false), REFRESH_COOLDOWN_MS);
+    }
     try {
-      const response = await fetch("/api/live", { cache: "no-store" });
+      const response = await fetch(manual ? "/api/live/refresh" : "/api/live", {
+        method: manual ? "POST" : "GET",
+        cache: "no-store",
+      });
       if (!response.ok) throw new Error("failed");
       const next = (await response.json()) as LiveSnapshot;
       offsetRef.current = next.nowMs - Date.now();
       setData(next);
       setClock(next.nowMs);
-      setRefreshedAt(next.nowMs);
-      setError("");
+      setError(next.syncStatus === "error" ? next.syncMessage || "链上数据暂时无法读取" : "");
     } catch {
       setError("数据同步失败，请稍后重试");
     } finally {
@@ -78,6 +89,8 @@ export function Dashboard({ initial }: Props) {
   const total = data?.total ?? 0;
   const inflowShare = total > 0 ? Math.round((inflow / total) * 100) : 0;
   const outflowShare = total > 0 ? Math.round((outflow / total) * 100) : 0;
+  const syncFailed = Boolean(error) || data?.syncStatus === "error";
+  const lastSync = data?.lastSyncMs ?? null;
 
   return (
     <main className="shell">
@@ -95,9 +108,9 @@ export function Dashboard({ initial }: Props) {
           </div>
         ) : null}
         <div className="status-block">
-          <span className={error ? "pill warn" : "pill"}>
+          <span className={syncFailed ? "pill warn" : "pill"}>
             <i className="dot" />
-            {error ? "同步异常" : "实时运行"}
+            {syncFailed ? "同步异常" : "实时运行"}
           </span>
           <p className="clock-line">
             北京时间（UTC+8）
@@ -105,7 +118,7 @@ export function Dashboard({ initial }: Props) {
           </p>
           <p className="subclock">
             最后刷新
-            <span className="num">{refreshedAt ? formatShanghaiClock(refreshedAt) : "—"}</span>
+            <span className="num">{lastSync ? formatShanghaiClock(lastSync) : "—"}</span>
           </p>
         </div>
       </header>
@@ -118,12 +131,20 @@ export function Dashboard({ initial }: Props) {
           </p>
           <p className="quiet">收款充值与出款合计 · 北京时间当日累计</p>
         </div>
-        <button className="refresh" type="button" onClick={() => void refresh(true)} disabled={loading} aria-busy={loading}>
+        <button
+          className="refresh"
+          type="button"
+          onClick={() => void refresh(true)}
+          disabled={loading || cooling}
+          aria-busy={loading}
+        >
           {loading ? (
             <>
               <i className="spinner" />
               正在刷新
             </>
+          ) : cooling ? (
+            "请稍后再刷新"
           ) : (
             "点击刷新"
           )}

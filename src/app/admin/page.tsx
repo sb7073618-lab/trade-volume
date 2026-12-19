@@ -3,7 +3,7 @@ import { cookies } from "next/headers";
 import { AdminConsole } from "@/components/AdminConsole";
 import { LoginScreen } from "@/components/LoginScreen";
 import { passwordConfigured, sessionValid } from "@/lib/auth";
-import { getAdminState } from "@/lib/growth";
+import { getAdminState } from "@/lib/volume";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";

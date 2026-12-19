@@ -1,5 +1,5 @@
 import { Dashboard } from "@/components/Dashboard";
-import { getLiveSnapshot } from "@/lib/growth";
+import { getLiveSnapshot } from "@/lib/volume";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
