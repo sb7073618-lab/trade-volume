@@ -1,3 +1,4 @@
+import { dayKey, isDayKey } from "@/lib/shanghai";
 import type { DisplaySettings } from "@/lib/types";
 
 export class HttpError extends Error {
@@ -62,6 +63,15 @@ export function validateSettings(input: unknown): DisplaySettings {
     currency: cleanText(body.currency, 12, "货币单位", false),
     decimals,
   };
+}
+
+export function validatePublicDate(raw: string | null | undefined, nowMs: number): string {
+  const today = dayKey(nowMs);
+  if (raw === null || raw === undefined || raw.trim() === "") return today;
+  const value = raw.trim();
+  if (!isDayKey(value)) throw new HttpError(400, "日期无效");
+  if (value > today) throw new HttpError(400, "不能查询未来日期");
+  return value;
 }
 
 export function visibleLogo(url: string): string {

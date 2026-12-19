@@ -38,6 +38,27 @@ export function planSyncWindow(input: {
   };
 }
 
+export function planClosedDayWindow(input: {
+  dayStartMs: number;
+  dayEndMs: number;
+  lastSyncMs: number | null;
+  needsFullSync: boolean;
+  overlapMs?: number;
+}): SyncPlan {
+  const overlapMs = input.overlapMs ?? SYNC_OVERLAP_MS;
+  const full =
+    input.needsFullSync || input.lastSyncMs === null || input.lastSyncMs < input.dayStartMs;
+  if (full) {
+    return { mode: "full", minTimestamp: input.dayStartMs, maxTimestamp: input.dayEndMs };
+  }
+  const lastSyncMs = input.lastSyncMs ?? input.dayStartMs;
+  return {
+    mode: "incremental",
+    minTimestamp: Math.max(input.dayStartMs, lastSyncMs - overlapMs),
+    maxTimestamp: input.dayEndMs,
+  };
+}
+
 export function isSnapshotFresh(input: {
   dayKey: string;
   storedDayKey: string;

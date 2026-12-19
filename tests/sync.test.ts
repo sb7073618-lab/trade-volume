@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { insertTransfersBatch } from "../src/lib/batch";
 import { sql } from "../src/lib/db";
-import { dayKey, dayStartMs } from "../src/lib/shanghai";
+import { dayEndMs, dayKey, dayStartMs, previousDayKey } from "../src/lib/shanghai";
 import {
   chunkItems,
   ERROR_COOLDOWN_MS,
@@ -10,6 +10,7 @@ import {
   isRefreshCooling,
   isSnapshotFresh,
   keyedPace,
+  planClosedDayWindow,
   planSyncWindow,
   SYNC_OVERLAP_MS,
 } from "../src/lib/sync-plan";
@@ -42,6 +43,7 @@ function tx(id: string, atMs: number, raw = "1500000"): ChainTransfer {
 async function resetDb(): Promise<void> {
   await waitForSyncIdle();
   await sql("delete from tron_transfers");
+  await sql("delete from day_sync_state");
   await sql("delete from tron_addresses");
   await sql(
     `update sync_state
@@ -181,6 +183,29 @@ describe("同步计划", () => {
     assert.deepEqual(keyedPace(""), { concurrency: 1, pageDelayMs: 300, addressDelayMs: 400 });
     assert.deepEqual(keyedPace("abc"), { concurrency: 1, pageDelayMs: 180, addressDelayMs: 250 });
     assert.deepEqual(chunkItems([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
+  });
+
+  it("已结束的自然日按 00:00:00 到 23:59:59 规划全日窗口", () => {
+    const end = dayEndMs(day);
+    const full = planClosedDayWindow({
+      dayStartMs: start,
+      dayEndMs: end,
+      lastSyncMs: null,
+      needsFullSync: true,
+    });
+    assert.equal(full.mode, "full");
+    assert.equal(full.minTimestamp, start);
+    assert.equal(full.maxTimestamp, end);
+    const lastSyncMs = end - 90_000;
+    const incremental = planClosedDayWindow({
+      dayStartMs: start,
+      dayEndMs: end,
+      lastSyncMs,
+      needsFullSync: false,
+    });
+    assert.equal(incremental.mode, "incremental");
+    assert.equal(incremental.minTimestamp, lastSyncMs - SYNC_OVERLAP_MS);
+    assert.equal(incremental.maxTimestamp, end);
   });
 });
 
