@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { adminPostJson } from "@/components/admin-api";
 import type { GuaranteeAdminState, GuaranteePlatform } from "@/lib/guarantee";
 import { GUARANTEE_DEFAULT_STATUS } from "@/lib/guarantee-input";
 import { visibleLogo } from "@/lib/validators";
@@ -92,7 +93,8 @@ export function GuaranteeAdmin({
     try {
       await action();
     } catch (error) {
-      onMessage(error instanceof Error ? error.message : fallback);
+      const text = error instanceof Error ? error.message : fallback;
+      if (text !== "已取消") onMessage(text);
     } finally {
       onBusy(false);
     }
@@ -101,7 +103,7 @@ export function GuaranteeAdmin({
   async function saveCopy(event: React.FormEvent) {
     event.preventDefault();
     await run("担保验证文案已保存", async () => {
-      const next = await postJson("/api/admin/guarantees/settings", copy);
+      const next = await adminPostJson<GuaranteeAdminState>("/api/admin/guarantees/settings", copy);
       applyState(next);
       onMessage("担保验证文案已保存");
     });
@@ -110,7 +112,7 @@ export function GuaranteeAdmin({
   async function addPlatform(event: React.FormEvent) {
     event.preventDefault();
     await run("担保商家已添加", async () => {
-      const next = await postJson("/api/admin/guarantees", draft);
+      const next = await adminPostJson<GuaranteeAdminState>("/api/admin/guarantees", draft);
       applyState(next);
       setDraft(EMPTY_DRAFT);
       setUrlField("");
@@ -122,7 +124,7 @@ export function GuaranteeAdmin({
     const item = edits[id];
     if (!item) return;
     await run("担保商家已更新", async () => {
-      const next = await postJson("/api/admin/guarantees/update", { id, ...item });
+      const next = await adminPostJson<GuaranteeAdminState>("/api/admin/guarantees/update", { id, ...item });
       applyState(next);
       onMessage("担保商家已更新");
     });
@@ -131,7 +133,7 @@ export function GuaranteeAdmin({
   async function removePlatform(id: number, name: string) {
     if (!window.confirm(`确定删除担保商家「${name}」吗？删除后前台将无法验证其网址。`)) return;
     await run("担保商家已删除", async () => {
-      const next = await postJson("/api/admin/guarantees/delete", { id });
+      const next = await adminPostJson<GuaranteeAdminState>("/api/admin/guarantees/delete", { id });
       applyState(next);
       onMessage("担保商家已删除");
     });
@@ -443,15 +445,3 @@ function toDraft(item: GuaranteePlatform): Draft {
   };
 }
 
-async function postJson(url: string, body: unknown): Promise<GuaranteeAdminState> {
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const data = (await response.json().catch(() => ({}))) as GuaranteeAdminState & { error?: string };
-  if (!response.ok) {
-    throw new Error(response.status === 429 ? data.error || "请求过于频繁，请稍后再试" : data.error || "保存失败");
-  }
-  return data;
-}

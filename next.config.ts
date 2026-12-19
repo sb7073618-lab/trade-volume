@@ -4,7 +4,10 @@ import { adminPrivacyHeaders, securityHeaderEntries } from "./src/lib/security-h
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   devIndicators: false,
-  serverExternalPackages: ["@electric-sql/pglite", "pg"],
+  experimental: {
+    authInterrupts: true,
+  },
+  serverExternalPackages: ["@electric-sql/pglite", "pg", "qrcode"],
   async headers() {
     const security = securityHeaderEntries(process.env.NODE_ENV === "production");
     const adminPrivacy = adminPrivacyHeaders();
