@@ -1,6 +1,7 @@
 "use client";
 
 import { memo, useEffect, useRef, useState } from "react";
+import { GuaranteeLookup } from "@/components/GuaranteeLookup";
 import { PayoutLookup } from "@/components/PayoutLookup";
 import { TrendChart } from "@/components/TrendChart";
 import { formatAmount } from "@/lib/format";
@@ -299,6 +300,7 @@ export function Dashboard({ initial }: Props) {
       ) : null}
 
       <PayoutLookup currency={currency} decimals={decimals} />
+      <GuaranteeLookup />
     </main>
   );
 }
