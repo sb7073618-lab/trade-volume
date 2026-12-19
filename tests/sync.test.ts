@@ -5,15 +5,16 @@ import { sql } from "../src/lib/db";
 import { dayKey, dayStartMs } from "../src/lib/shanghai";
 import {
   chunkItems,
+  ERROR_COOLDOWN_MS,
+  isErrorCooling,
   isRefreshCooling,
   isSnapshotFresh,
   keyedPace,
   planSyncWindow,
-  shouldDeferSyncRetry,
   SYNC_OVERLAP_MS,
 } from "../src/lib/sync-plan";
+import { TronGridError, TRONGRID_RATE_LIMITED } from "../src/lib/trongrid";
 import { transferKey } from "../src/lib/tron";
-import { TronGridError } from "../src/lib/trongrid";
 import type { ChainTransfer } from "../src/lib/types";
 import {
   addAddresses,
@@ -141,25 +142,45 @@ describe("同步计划", () => {
     );
   });
 
-  it("配置了 API Key 时提高并发并缩短间隔", () => {
-    assert.deepEqual(keyedPace(""), { concurrency: 1, pageDelayMs: 280, addressDelayMs: 400 });
-    assert.deepEqual(keyedPace("abc"), { concurrency: 2, pageDelayMs: 120, addressDelayMs: 60 });
-    assert.deepEqual(chunkItems([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
-  });
-
-  it("同步失败后短时间内不再立刻重试", () => {
+  it("同步失败后进入冷却，冷却结束才允许后台重试", () => {
     assert.equal(
-      shouldDeferSyncRetry({ status: "error", lastAttemptMs: now - 5_000, nowMs: now }),
+      isErrorCooling({
+        status: "error",
+        lastAttemptMs: now - 10_000,
+        nowMs: now,
+      }),
       true,
     );
     assert.equal(
-      shouldDeferSyncRetry({ status: "error", lastAttemptMs: now - 25_000, nowMs: now }),
+      isErrorCooling({
+        status: "error",
+        lastAttemptMs: now - ERROR_COOLDOWN_MS,
+        nowMs: now,
+      }),
       false,
     );
     assert.equal(
-      shouldDeferSyncRetry({ status: "ok", lastAttemptMs: now - 5_000, nowMs: now }),
+      isErrorCooling({
+        status: "ok",
+        lastAttemptMs: now - 1_000,
+        nowMs: now,
+      }),
       false,
     );
+    assert.equal(
+      isErrorCooling({
+        status: "error",
+        lastAttemptMs: null,
+        nowMs: now,
+      }),
+      false,
+    );
+  });
+
+  it("无论是否配置 API Key 都按地址顺序拉取，并保留安全间隔", () => {
+    assert.deepEqual(keyedPace(""), { concurrency: 1, pageDelayMs: 300, addressDelayMs: 400 });
+    assert.deepEqual(keyedPace("abc"), { concurrency: 1, pageDelayMs: 180, addressDelayMs: 250 });
+    assert.deepEqual(chunkItems([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
   });
 });
 
@@ -256,39 +277,108 @@ describe("后台同步与批量写入", { concurrency: 1 }, () => {
     assert.equal(Object.hasOwn(synced, "addresses"), false);
   });
 
-  it("同步失败后立即读取不会再次卡住，并保留上次成功快照", async () => {
+  it("多个地址按顺序拉取，同一时刻只有一个链上请求", async () => {
     await resetDb();
-    calls.length = 0;
     delayMs = 0;
-    const now = Date.now();
-    payload = [tx("f1", now - 4_000, "2500000")];
-    await addAddresses([ADDRESS], "", "both");
-    await waitForSyncIdle();
-    const ok = await getLiveSnapshot(now);
-    assert.equal(ok.inflow, 2.5);
-
-    setAddressTransferFetcher(async () => {
-      calls.push({ minTimestamp: 0, address: ADDRESS });
-      throw new TronGridError("链上接口暂时不可用");
-    });
-    const staleAt = now + 61_000;
-    const firstFail = await getLiveSnapshot(staleAt);
-    assert.ok(firstFail.syncing || firstFail.syncStatus === "error" || firstFail.inflow === 2.5);
-    await waitForSyncIdle();
-    const callsAfterFail = calls.length;
-    const started = Date.now();
-    const cached = await getLiveSnapshot(staleAt + 1_000);
-    assert.ok(Date.now() - started < 250);
-    assert.equal(cached.syncing, false);
-    assert.equal(cached.syncStatus, "error");
-    assert.equal(cached.inflow, 2.5);
-    assert.equal(calls.length, callsAfterFail);
-
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const order: string[] = [];
     setAddressTransferFetcher(async (options) => {
-      calls.push({ minTimestamp: options.minTimestamp, address: options.address });
-      return payload.filter(
-        (item) => item.blockTimestamp >= options.minTimestamp && item.blockTimestamp <= options.maxTimestamp,
-      );
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      order.push(options.address);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      inFlight -= 1;
+      return [];
     });
+    try {
+      await addAddresses([ADDRESS, OUTSIDE], "", "both");
+      await waitForSyncIdle();
+      assert.equal(maxInFlight, 1);
+      assert.deepEqual(order, [ADDRESS, OUTSIDE]);
+    } finally {
+      setAddressTransferFetcher(async (options) => {
+        calls.push({ minTimestamp: options.minTimestamp, address: options.address });
+        if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+        return payload.filter(
+          (item) => item.blockTimestamp >= options.minTimestamp && item.blockTimestamp <= options.maxTimestamp,
+        );
+      });
+    }
+  });
+
+  it("同步失败后冷却期内后台轮询不会立刻重试，手动刷新仍可重试", async () => {
+    await resetDb();
+    delayMs = 0;
+    let fetches = 0;
+    setAddressTransferFetcher(async () => {
+      fetches += 1;
+      throw new TronGridError(TRONGRID_RATE_LIMITED);
+    });
+    const failedAt = Date.now();
+    try {
+      await addAddresses([ADDRESS], "", "both");
+      await waitForSyncIdle();
+      assert.equal(fetches, 1);
+      const failed = await getLiveSnapshot(failedAt + 1_000);
+      assert.equal(failed.syncStatus, "error");
+      assert.equal(failed.syncMessage, TRONGRID_RATE_LIMITED);
+      assert.equal(failed.syncing, false);
+      await waitForSyncIdle();
+      assert.equal(fetches, 1);
+
+      const cooling = await getLiveSnapshot(failedAt + 15_000);
+      assert.equal(cooling.syncStatus, "error");
+      assert.equal(cooling.syncing, false);
+      await waitForSyncIdle();
+      assert.equal(fetches, 1);
+
+      await getLiveSnapshot(failedAt + 16_000, { refresh: true });
+      await waitForSyncIdle();
+      assert.equal(fetches, 2);
+
+      await getLiveSnapshot(failedAt + 16_000 + ERROR_COOLDOWN_MS);
+      await waitForSyncIdle();
+      assert.equal(fetches, 3);
+    } finally {
+      setAddressTransferFetcher(async (options) => {
+        calls.push({ minTimestamp: options.minTimestamp, address: options.address });
+        if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+        return payload.filter(
+          (item) => item.blockTimestamp >= options.minTimestamp && item.blockTimestamp <= options.maxTimestamp,
+        );
+      });
+    }
+  });
+
+  it("同步进行中的轮询不会在失败后立刻再拉一次", async () => {
+    await resetDb();
+    delayMs = 0;
+    let fetches = 0;
+    setAddressTransferFetcher(async () => {
+      fetches += 1;
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      throw new TronGridError(TRONGRID_RATE_LIMITED);
+    });
+    try {
+      await addAddresses([ADDRESS], "", "both");
+      const pending = await getLiveSnapshot(Date.now());
+      assert.equal(pending.syncing, true);
+      await getLiveSnapshot(Date.now());
+      await getAdminState(Date.now());
+      await waitForSyncIdle();
+      assert.equal(fetches, 1);
+      const failed = await getLiveSnapshot(Date.now());
+      assert.equal(failed.syncStatus, "error");
+      assert.equal(failed.syncing, false);
+    } finally {
+      setAddressTransferFetcher(async (options) => {
+        calls.push({ minTimestamp: options.minTimestamp, address: options.address });
+        if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+        return payload.filter(
+          (item) => item.blockTimestamp >= options.minTimestamp && item.blockTimestamp <= options.maxTimestamp,
+        );
+      });
+    }
   });
 });
