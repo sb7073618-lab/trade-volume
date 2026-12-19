@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { adminPostJson, setAdminOperationGate } from "@/components/admin-api";
+import { AdminSecurity, type AdminSecurityState } from "@/components/AdminSecurity";
 import { GuaranteeAdmin } from "@/components/GuaranteeAdmin";
 import { formatAmount } from "@/lib/format";
 import type { AddressMode, AdminAddress, AdminState, DisplaySettings } from "@/lib/types";
@@ -20,6 +22,35 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
   const [apiKey, setApiKey] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const [operationPasswordEnabled, setOperationPasswordEnabled] = useState(false);
+  const [opModalOpen, setOpModalOpen] = useState(false);
+  const [opPassword, setOpPassword] = useState("");
+  const [opError, setOpError] = useState("");
+  const opWaiter = useRef<{ resolve: (value: string | null) => void } | null>(null);
+
+  useEffect(() => {
+    setAdminOperationGate({
+      enabled: operationPasswordEnabled,
+      prompt: (error) =>
+        new Promise((resolve) => {
+          opWaiter.current = { resolve };
+          setOpError(error ?? "");
+          setOpPassword("");
+          setOpModalOpen(true);
+        }),
+    });
+    return () => {
+      setAdminOperationGate({ enabled: false, prompt: async () => null });
+    };
+  }, [operationPasswordEnabled]);
+
+  function finishOperationPrompt(value: string | null) {
+    const waiter = opWaiter.current;
+    opWaiter.current = null;
+    setOpModalOpen(false);
+    setOpPassword("");
+    waiter?.resolve(value);
+  }
   useEffect(() => {
     let cancelled = false;
     async function poll() {
@@ -50,7 +81,7 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
   async function saveSettings(event: React.FormEvent) {
     event.preventDefault();
     await run("展示设置已保存", async () => {
-      const next = await postJson("/api/admin/settings", settings);
+      const next = await adminPostJson<AdminState>("/api/admin/settings", settings);
       applyState(next, "展示设置已保存");
     });
   }
@@ -58,7 +89,7 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
   async function addAddresses(event: React.FormEvent) {
     event.preventDefault();
     await run("地址已添加", async () => {
-      const next = await postJson("/api/admin/addresses", draft);
+      const next = await adminPostJson<AdminState>("/api/admin/addresses", draft);
       applyState(next, next.syncing ? "地址已添加，正在同步当日链上流水" : "地址已添加，并已按当日链上流水重新汇总");
       setDraft({ addresses: "", note: "", mode: "both" });
     });
@@ -66,7 +97,7 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
 
   async function saveAddress(item: AdminAddress) {
     await run("地址已更新", async () => {
-      const next = await postJson("/api/admin/addresses/update", {
+      const next = await adminPostJson<AdminState>("/api/admin/addresses/update", {
         id: item.id,
         address: item.address,
         note: item.note,
@@ -79,14 +110,14 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
 
   async function removeAddress(id: number) {
     await run("地址已删除", async () => {
-      const next = await postJson("/api/admin/addresses/delete", { id });
+      const next = await adminPostJson<AdminState>("/api/admin/addresses/delete", { id });
       applyState(next, next.syncing ? "地址已删除，正在同步当日链上流水" : "地址已删除");
     });
   }
 
   async function saveOptions(excludeInternal: boolean) {
     await run("汇总选项已保存", async () => {
-      const next = await postJson("/api/admin/options", { excludeInternal });
+      const next = await adminPostJson<AdminState>("/api/admin/options", { excludeInternal });
       applyState(next, "汇总选项已保存");
     });
   }
@@ -94,7 +125,7 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
   async function saveApiKey(event: React.FormEvent) {
     event.preventDefault();
     await run("API Key 已保存", async () => {
-      const next = await postJson("/api/admin/trongrid", { apiKey });
+      const next = await adminPostJson<AdminState>("/api/admin/trongrid", { apiKey });
       applyState(next, apiKey.trim() ? "API Key 已保存" : "已清除后台保存的 API Key");
       setApiKey("");
     });
@@ -102,7 +133,7 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
 
   async function testSync() {
     await run("同步完成", async () => {
-      const next = await postJson("/api/admin/sync", {});
+      const next = await adminPostJson<AdminState>("/api/admin/sync", {});
       applyState(next, next.syncing ? "正在同步当日链上流水" : next.syncStatus === "error" ? next.syncMessage || "同步未完成" : "已完成当日链上同步");
     });
   }
@@ -114,7 +145,8 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
     try {
       await action();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : fallback);
+      const text = error instanceof Error ? error.message : fallback;
+      if (text !== "已取消") setMessage(text);
     } finally {
       setBusy(false);
     }
@@ -159,7 +191,11 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
             className="text-btn"
             type="button"
             onClick={() => {
-              void postJson("/api/admin/logout", {}).then(() => window.location.assign("/admin"));
+              void fetch("/api/admin/logout", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: "{}",
+              }).then(() => window.location.assign("/admin"));
             }}
           >
             退出登录
@@ -446,7 +482,51 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
         </form>
 
         <GuaranteeAdmin busy={busy} onBusy={setBusy} onMessage={setMessage} />
+
+        <AdminSecurity
+          busy={busy}
+          onBusy={setBusy}
+          onMessage={setMessage}
+          onSecurityChange={(next: AdminSecurityState) => setOperationPasswordEnabled(next.operationPasswordEnabled)}
+        />
       </div>
+      {opModalOpen ? (
+        <div className="modal" role="dialog" aria-modal="true" aria-labelledby="op-password-title">
+          <form
+            className="modal-card"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!opPassword) {
+                setOpError("请输入操作密码");
+                return;
+              }
+              finishOperationPrompt(opPassword);
+            }}
+          >
+            <h3 id="op-password-title">验证操作密码</h3>
+            <p>此操作会修改后台配置，请输入操作密码后继续。</p>
+            <label className="field" style={{ marginTop: 14 }}>
+              操作密码
+              <input
+                type="password"
+                autoComplete="off"
+                autoFocus
+                value={opPassword}
+                onChange={(event) => setOpPassword(event.target.value)}
+              />
+            </label>
+            {opError ? <p className="banner">{opError}</p> : null}
+            <div className="row-actions" style={{ marginTop: 16 }}>
+              <button className="btn primary" type="submit">
+                确认
+              </button>
+              <button className="btn" type="button" onClick={() => finishOperationPrompt(null)}>
+                取消
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
     </main>
   );
 }
@@ -479,15 +559,3 @@ function pickSettings(state: AdminState): DisplaySettings {
   };
 }
 
-async function postJson(url: string, body: unknown): Promise<AdminState> {
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const data = (await response.json().catch(() => ({}))) as AdminState & { error?: string };
-  if (!response.ok) {
-    throw new Error(response.status === 429 ? data.error || "请求过于频繁，请稍后再试" : data.error || "保存失败");
-  }
-  return data;
-}

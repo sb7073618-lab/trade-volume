@@ -177,6 +177,13 @@ describe("管理员登录锁定", { concurrency: 1 }, () => {
     process.env.ADMIN_PASSWORD = "rate-limit-admin-pass";
     resetRateLimitState();
     await sql("delete from login_attempts");
+    await sql(
+      `update admin_security
+       set totp_enabled = false, totp_secret = '', totp_pending_secret = '',
+           ip_whitelist_enabled = false, ip_whitelist = '[]'::jsonb,
+           operation_password_hash = '', updated_at = now()
+       where id = 1`,
+    ).catch(() => undefined);
   });
 
   after(async () => {
