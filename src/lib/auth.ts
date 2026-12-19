@@ -1,10 +1,13 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { extractClientIp } from "@/lib/client-ip";
 import { sql } from "@/lib/db";
+import { LOGIN_LOCK_MS, LOGIN_MAX_FAILURES } from "@/lib/rate-limit";
 
 const COOKIE = "lv_session";
 const SESSION_MS = 12 * 60 * 60 * 1000;
-const WINDOW_MS = 10 * 60 * 1000;
-const MAX_FAILURES = 8;
+const WINDOW_MS = LOGIN_LOCK_MS;
+const MAX_FAILURES = LOGIN_MAX_FAILURES;
+const MAX_PASSWORD_CHARS = 200;
 
 export function adminPassword(): string {
   const name = "ADMIN_PASSWORD";
@@ -16,14 +19,16 @@ export function passwordConfigured(): boolean {
 }
 
 export function passwordMatches(input: string, expected: string): boolean {
-  const left = Buffer.from(input);
+  const clipped = input.length > MAX_PASSWORD_CHARS ? input.slice(0, MAX_PASSWORD_CHARS) : input;
+  const left = Buffer.from(clipped);
   const right = Buffer.from(expected);
   const length = Math.max(left.length, right.length, 1);
   const a = Buffer.alloc(length);
   const b = Buffer.alloc(length);
   left.copy(a);
   right.copy(b);
-  return timingSafeEqual(a, b) && left.length === right.length && left.length > 0;
+  const same = timingSafeEqual(a, b) && left.length === right.length && left.length > 0;
+  return same && input.length <= MAX_PASSWORD_CHARS;
 }
 
 export function readCookie(header: string | null, name = COOKIE): string {
@@ -40,17 +45,51 @@ function hashToken(token: string): string {
 }
 
 export function clientKey(req: Request): string {
-  const forwarded = req.headers.get("x-forwarded-for") ?? "";
-  const parts = forwarded.split(",").map((part) => part.trim()).filter(Boolean);
-  const ip = parts.length > 0 ? parts[parts.length - 1] : "local";
-  return createHash("sha256").update(ip).digest("hex");
+  return createHash("sha256").update(extractClientIp(req)).digest("hex");
+}
+
+function normalizeHost(value: string): string {
+  return value.trim().toLowerCase().replace(/\.$/, "");
+}
+
+function requestHosts(req: Request): Set<string> {
+  const hosts = new Set<string>();
+  try {
+    hosts.add(normalizeHost(new URL(req.url).host));
+  } catch {
+    undefined;
+  }
+  const host = req.headers.get("host");
+  if (host) hosts.add(normalizeHost(host));
+  const forwarded = req.headers.get("x-forwarded-host") ?? "";
+  for (const part of forwarded.split(",")) {
+    const value = part.trim();
+    if (value) hosts.add(normalizeHost(value));
+  }
+  return hosts;
+}
+
+function originMatchesRequest(origin: string, req: Request): boolean {
+  try {
+    const url = new URL(origin);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+    return requestHosts(req).has(normalizeHost(url.host));
+  } catch {
+    return false;
+  }
 }
 
 export function writeAllowed(req: Request): boolean {
   const site = req.headers.get("sec-fetch-site");
-  if (site) return site === "same-origin" || site === "none";
+  if (site === "cross-site" || site === "same-site") return false;
+
   const origin = req.headers.get("origin");
-  return Boolean(origin) && origin !== "null";
+  if (origin) {
+    if (origin === "null") return false;
+    return originMatchesRequest(origin, req);
+  }
+
+  return site === "same-origin" || site === "none";
 }
 
 function timeMs(value: unknown): number {
@@ -71,6 +110,10 @@ export async function tooManyAttempts(key: string): Promise<boolean> {
 export async function recordFailure(key: string): Promise<void> {
   await sql("insert into login_attempts (ip_hash) values ($1)", [key]);
   await sql("delete from login_attempts where created_at < now() - interval '1 day'");
+}
+
+export async function clearFailures(key: string): Promise<void> {
+  await sql("delete from login_attempts where ip_hash = $1", [key]);
 }
 
 export async function createSession(): Promise<{ token: string; expiresAt: string }> {
@@ -105,7 +148,10 @@ export function clearCookie(secure: boolean): string {
 export function requestIsSecure(req: Request): boolean {
   const forwarded = req.headers.get("x-forwarded-proto");
   if (forwarded) return forwarded.split(",")[0]?.trim() === "https";
-  return new URL(req.url).protocol === "https:";
+  if (new URL(req.url).protocol === "https:") return true;
+  if (process.env.NODE_ENV !== "production") return false;
+  const host = (req.headers.get("host") ?? new URL(req.url).host).toLowerCase();
+  return host !== "localhost" && !host.startsWith("localhost:") && host !== "127.0.0.1" && !host.startsWith("127.0.0.1:");
 }
 
 export async function sessionValid(token: string): Promise<boolean> {

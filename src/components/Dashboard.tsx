@@ -6,6 +6,7 @@ import { PayoutLookup } from "@/components/PayoutLookup";
 import { TrendChart } from "@/components/TrendChart";
 import { formatAmount } from "@/lib/format";
 import { dayKey, dayStartMs, formatShanghaiClock, formatShanghaiDateTime, shiftDayKey } from "@/lib/shanghai";
+import { RATE_LIMIT_MESSAGE } from "@/lib/messages";
 import { siteTitle } from "@/lib/site-title";
 import type { LiveSnapshot } from "@/lib/types";
 import { visibleLogo } from "@/lib/validators";
@@ -58,7 +59,11 @@ export function Dashboard({ initial }: Props) {
       method: manual ? "POST" : "GET",
       cache: "no-store",
     });
-    if (!response.ok) throw new Error("failed");
+    if (!response.ok) {
+      const body = (await response.json().catch(() => ({}))) as { error?: string };
+      if (response.status === 429) throw new Error(body.error || RATE_LIMIT_MESSAGE);
+      throw new Error(body.error || "failed");
+    }
     const next = (await response.json()) as LiveSnapshot;
     offsetRef.current = next.nowMs - Date.now();
     if (next.date !== selectedDateRef.current) return next;
@@ -87,8 +92,11 @@ export function Dashboard({ initial }: Props) {
         await wait(SYNC_POLL_MS);
         next = await pull(false, selectedDateRef.current);
       }
-    } catch {
-      if (seq === requestSeq.current) setError("数据同步失败，请稍后重试");
+    } catch (caught) {
+      if (seq === requestSeq.current) {
+        const message = caught instanceof Error ? caught.message : "";
+        setError(message === RATE_LIMIT_MESSAGE ? RATE_LIMIT_MESSAGE : "数据同步失败，请稍后重试");
+      }
     } finally {
       if (seq === requestSeq.current) {
         if (manual) setLoading(false);

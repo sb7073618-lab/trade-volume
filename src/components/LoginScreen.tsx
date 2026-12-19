@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { RATE_LIMIT_MESSAGE } from "@/lib/messages";
 
 export function LoginScreen({ configured }: { configured: boolean }) {
   const [password, setPassword] = useState("");
@@ -20,7 +21,7 @@ export function LoginScreen({ configured }: { configured: boolean }) {
       });
       const data = (await response.json().catch(() => ({}))) as { error?: string };
       if (!response.ok) {
-        setError(data.error || "登录失败");
+        setError(response.status === 429 ? data.error || RATE_LIMIT_MESSAGE : data.error || "登录失败");
         setPending(false);
         return;
       }

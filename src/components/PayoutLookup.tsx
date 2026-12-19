@@ -2,6 +2,7 @@
 
 import { FormEvent, useState } from "react";
 import { formatAmount } from "@/lib/format";
+import { RATE_LIMIT_MESSAGE } from "@/lib/messages";
 
 type PayoutOrder = {
   timestampMs: number;
@@ -53,9 +54,9 @@ export function PayoutLookup({ currency, decimals }: Props) {
     setNotFound(false);
     try {
       const response = await fetch(`/api/payout-lookup?q=${encodeURIComponent(value)}`, { cache: "no-store" });
-      const body = (await response.json()) as LookupResponse;
+      const body = (await response.json().catch(() => ({}))) as LookupResponse;
       if (!response.ok) {
-        setError(body.error || INVALID_QUERY);
+        setError(response.status === 429 ? body.error || RATE_LIMIT_MESSAGE : body.error || INVALID_QUERY);
         setOrders([]);
         setTotal(0);
         setTruncated(false);

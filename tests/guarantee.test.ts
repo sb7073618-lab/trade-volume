@@ -21,6 +21,7 @@ import {
   parseDomainList,
   validateGuaranteePlatform,
 } from "../src/lib/guarantee-input";
+import { resetRateLimitState } from "../src/lib/rate-limit";
 import { HttpError } from "../src/lib/validators";
 
 const OTHER_MERCHANT = "另一家未查询商家";
@@ -109,6 +110,7 @@ describe("担保网址规范化", () => {
 
 describe("担保验证查询", { concurrency: 1 }, () => {
   before(async () => {
+    resetRateLimitState();
     await sql("select 1");
   });
 
@@ -182,7 +184,7 @@ describe("担保验证查询", { concurrency: 1 }, () => {
     assert.equal(foundBody.platform.merchantName, "6G全球");
     assertNoDump(foundBody, [OTHER_MERCHANT, "hidden.example"]);
 
-    const copy = await settingsGet();
+    const copy = await settingsGet(new Request("http://localhost/api/guarantee-settings"));
     assert.equal(copy.status, 200);
     const copyBody = await copy.json();
     assert.equal(typeof copyBody.subtitle, "string");

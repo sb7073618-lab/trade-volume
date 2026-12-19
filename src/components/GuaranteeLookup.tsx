@@ -7,6 +7,7 @@ import {
   GUARANTEE_NOT_FOUND,
   GUARANTEE_QUERY_INVALID,
 } from "@/lib/guarantee-input";
+import { RATE_LIMIT_MESSAGE } from "@/lib/messages";
 import { visibleLogo } from "@/lib/validators";
 
 type PublicPlatform = {
@@ -98,9 +99,9 @@ export function GuaranteeLookup() {
     setMiss("");
     try {
       const response = await fetch(`/api/guarantee-lookup?q=${encodeURIComponent(value)}`, { cache: "no-store" });
-      const body = (await response.json()) as LookupResponse;
+      const body = (await response.json().catch(() => ({}))) as LookupResponse;
       if (!response.ok) {
-        setError(body.error || GUARANTEE_QUERY_INVALID);
+        setError(response.status === 429 ? body.error || RATE_LIMIT_MESSAGE : body.error || GUARANTEE_QUERY_INVALID);
         setPlatform(null);
         setMatchedDomain("");
         return;
