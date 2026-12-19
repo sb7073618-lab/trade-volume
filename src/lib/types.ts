@@ -26,6 +26,7 @@ export type LiveSnapshot = DisplaySettings & {
   lastSyncMs: number | null;
   syncStatus: SyncStatus;
   syncMessage: string;
+  syncing: boolean;
 };
 
 export type AdminAddress = {

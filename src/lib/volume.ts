@@ -1,7 +1,16 @@
 import { aggregateVolume, emptySeries } from "@/lib/aggregate";
+import { insertTransfersBatch } from "@/lib/batch";
 import { sql, withTx, type Query } from "@/lib/db";
 import { dayKey, dayStartMs } from "@/lib/shanghai";
-import { fetchAddressTransfers, TronGridError } from "@/lib/trongrid";
+import {
+  isRefreshCooling,
+  isSnapshotFresh,
+  keyedPace,
+  planSyncWindow,
+  REFRESH_COOLDOWN_MS,
+  STALE_MS,
+} from "@/lib/sync-plan";
+import { fetchAddressTransfers, mapPool, TronGridError } from "@/lib/trongrid";
 import type {
   AddressMode,
   AdminState,
@@ -13,8 +22,6 @@ import type {
 } from "@/lib/types";
 import { HttpError } from "@/lib/validators";
 
-const STALE_MS = 60_000;
-const REFRESH_COOLDOWN_MS = 10_000;
 const MAX_ADDRESSES = 40;
 
 type SyncRow = {
@@ -24,9 +31,40 @@ type SyncRow = {
   last_manual_ms: unknown;
   status: SyncStatus;
   message: string;
+  needs_full_sync: boolean;
+  sync_generation: unknown;
 };
 
-let syncFlight: Promise<void> | null = null;
+type FetchTransfers = typeof fetchAddressTransfers;
+
+const runtime = globalThis as unknown as {
+  volumeSyncFlight?: Promise<void> | null;
+  volumeSyncQueued?: boolean;
+  volumeSyncing?: boolean;
+  volumeFetchTransfers?: FetchTransfers;
+};
+
+function fetchTransfers(): FetchTransfers {
+  return runtime.volumeFetchTransfers ?? fetchAddressTransfers;
+}
+
+export function setAddressTransferFetcher(fn: FetchTransfers | null): void {
+  runtime.volumeFetchTransfers = fn ?? undefined;
+}
+
+export function isSyncInFlight(): boolean {
+  return runtime.volumeSyncing === true || runtime.volumeSyncFlight != null;
+}
+
+export async function waitForSyncIdle(timeoutMs = 15_000): Promise<void> {
+  const started = Date.now();
+  while (isSyncInFlight()) {
+    if (Date.now() - started > timeoutMs) throw new Error("sync still running");
+    const flight = runtime.volumeSyncFlight;
+    if (flight) await flight;
+    else await delay(10);
+  }
+}
 
 function num(value: unknown): number {
   if (typeof value === "number") return value;
@@ -88,7 +126,8 @@ async function readAddresses(query: Query): Promise<TrackedAddress[]> {
 
 async function readSync(query: Query): Promise<SyncRow> {
   const rows = await query<SyncRow>(
-    "select day_key, last_sync_ms, last_attempt_ms, last_manual_ms, status, message from sync_state where id = 1",
+    `select day_key, last_sync_ms, last_attempt_ms, last_manual_ms, status, message, needs_full_sync, sync_generation
+     from sync_state where id = 1`,
   );
   return (
     rows[0] ?? {
@@ -98,6 +137,8 @@ async function readSync(query: Query): Promise<SyncRow> {
       last_manual_ms: null,
       status: "idle",
       message: "",
+      needs_full_sync: true,
+      sync_generation: 0,
     }
   );
 }
@@ -135,7 +176,17 @@ function publicSettings(settings: DisplaySettings): DisplaySettings {
   };
 }
 
-async function buildLive(query: Query, nowMs: number): Promise<{ live: LiveSnapshot; addresses: TrackedAddress[]; excludeInternal: boolean; apiKeyFromEnv: boolean; apiKeyConfigured: boolean }> {
+async function buildLive(
+  query: Query,
+  nowMs: number,
+): Promise<{
+  live: LiveSnapshot;
+  addresses: TrackedAddress[];
+  excludeInternal: boolean;
+  apiKeyFromEnv: boolean;
+  apiKeyConfigured: boolean;
+  transfers: ChainTransfer[];
+}> {
   const key = dayKey(nowMs);
   const start = dayStartMs(key);
   const settings = await readSettings(query);
@@ -159,26 +210,28 @@ async function buildLive(query: Query, nowMs: number): Promise<{ live: LiveSnaps
       lastSyncMs: enabled ? nullableMs(sync.last_sync_ms) : null,
       syncStatus: status,
       syncMessage: message,
+      syncing: enabled && isSyncInFlight(),
     },
     addresses,
     excludeInternal: settings.excludeInternal,
     apiKeyFromEnv: envApiKey() !== "",
     apiKeyConfigured: envApiKey() !== "" || settings.storedApiKey !== "",
+    transfers,
   };
 }
 
 export async function getLiveSnapshot(nowMs = Date.now(), options?: { refresh?: boolean }): Promise<LiveSnapshot> {
-  await syncIfNeeded(nowMs, options?.refresh === true);
+  await scheduleSyncIfNeeded(nowMs, options?.refresh === true);
   return withTx(async (query) => (await buildLive(query, nowMs)).live);
 }
 
 export async function getAdminState(nowMs = Date.now()): Promise<AdminState> {
-  await syncIfNeeded(nowMs, false);
+  await scheduleSyncIfNeeded(nowMs, false);
   return withTx(async (query) => {
     const built = await buildLive(query, nowMs);
     const key = dayKey(nowMs);
     const start = dayStartMs(key);
-    const transfers = built.addresses.some((item) => item.enabled) ? await readTransfers(query, key) : [];
+    const transfers = built.addresses.some((item) => item.enabled) ? built.transfers : [];
     const aggregated = aggregateVolume(transfers, built.addresses, built.excludeInternal, start, nowMs);
     const totals = new Map(aggregated.byAddress.map((item) => [item.id, item]));
     return {
@@ -210,6 +263,7 @@ export async function saveExcludeInternal(excludeInternal: boolean): Promise<voi
 
 export async function saveStoredApiKey(apiKey: string): Promise<void> {
   await sql("update app_settings set trongrid_api_key = $1 where id = 1", [apiKey]);
+  kickSync(Date.now());
 }
 
 export async function addAddresses(addresses: string[], note: string, mode: AddressMode): Promise<void> {
@@ -236,7 +290,10 @@ export async function updateAddress(
   id: number,
   patch: { address?: string; note?: string; enabled?: boolean; mode?: AddressMode },
 ): Promise<void> {
-  const rows = await sql<{ id: unknown }>("select id from tron_addresses where id = $1", [id]);
+  const rows = await sql<{ id: unknown; address: string; enabled: boolean; mode: string }>(
+    "select id, address, enabled, mode from tron_addresses where id = $1",
+    [id],
+  );
   if (rows.length === 0) throw new HttpError(404, "地址不存在");
   if (patch.address) {
     const clash = await sql("select id from tron_addresses where address = $1 and id <> $2", [patch.address, id]);
@@ -252,7 +309,11 @@ export async function updateAddress(
      where id = $1`,
     [id, patch.address ?? null, patch.note ?? null, patch.enabled ?? null, patch.mode ?? null],
   );
-  await markSyncDirty();
+  const current = rows[0];
+  const addressChanged = patch.address !== undefined && patch.address !== current.address;
+  const enabledChanged = patch.enabled !== undefined && patch.enabled !== (current.enabled !== false);
+  const modeChanged = patch.mode !== undefined && patch.mode !== current.mode;
+  if (addressChanged || enabledChanged || modeChanged) await markSyncDirty();
 }
 
 export async function deleteAddress(id: number): Promise<void> {
@@ -262,17 +323,25 @@ export async function deleteAddress(id: number): Promise<void> {
 }
 
 async function markSyncDirty(): Promise<void> {
-  await sql("update sync_state set last_sync_ms = null, status = 'idle', message = '' where id = 1");
+  await sql(
+    `update sync_state
+     set needs_full_sync = true,
+         sync_generation = sync_generation + 1,
+         status = case when status = 'error' then 'idle' else status end,
+         message = case when status = 'error' then '' else message end
+     where id = 1`,
+  );
+  kickSync(Date.now());
 }
 
-async function syncIfNeeded(nowMs: number, manual: boolean): Promise<void> {
+async function scheduleSyncIfNeeded(nowMs: number, manual: boolean): Promise<void> {
   const key = dayKey(nowMs);
   const addresses = await readAddresses(sql);
   const enabled = addresses.filter((item) => item.enabled);
   if (enabled.length === 0) {
     await sql(
       `update sync_state
-       set day_key = $1, status = 'idle', message = '', last_sync_ms = null
+       set day_key = $1, status = 'idle', message = '', last_sync_ms = null, needs_full_sync = false
        where id = 1`,
       [key],
     );
@@ -281,28 +350,52 @@ async function syncIfNeeded(nowMs: number, manual: boolean): Promise<void> {
   const sync = await readSync(sql);
   const lastSync = nullableMs(sync.last_sync_ms);
   const lastManual = nullableMs(sync.last_manual_ms);
-  const fresh = sync.day_key === key && sync.status === "ok" && lastSync !== null && nowMs - lastSync < STALE_MS;
+  const fresh = isSnapshotFresh({
+    dayKey: key,
+    storedDayKey: sync.day_key,
+    status: sync.status,
+    lastSyncMs: lastSync,
+    needsFullSync: sync.needs_full_sync !== false,
+    nowMs,
+    staleMs: STALE_MS,
+  });
   if (manual) {
-    const cooling =
-      (lastManual !== null && nowMs - lastManual < REFRESH_COOLDOWN_MS) ||
-      (lastSync !== null && sync.day_key === key && nowMs - lastSync < REFRESH_COOLDOWN_MS);
+    const cooling = isRefreshCooling({
+      nowMs,
+      lastManualMs: lastManual,
+      lastSyncMs: lastSync,
+      storedDayKey: sync.day_key,
+      dayKey: key,
+      cooldownMs: REFRESH_COOLDOWN_MS,
+    });
     if (cooling) return;
     await sql("update sync_state set last_manual_ms = $1 where id = 1", [nowMs]);
-  } else if (fresh) {
+    kickSync(nowMs);
     return;
   }
-  await runSync(nowMs);
+  if (fresh && !isSyncInFlight()) return;
+  if (!fresh || sync.needs_full_sync !== false || sync.day_key !== key) kickSync(nowMs);
 }
 
-async function runSync(nowMs: number): Promise<void> {
-  if (syncFlight) {
-    await syncFlight;
+function kickSync(nowMs: number): void {
+  if (runtime.volumeSyncFlight) {
+    runtime.volumeSyncQueued = true;
+    runtime.volumeSyncing = true;
     return;
   }
-  syncFlight = performSync(nowMs).finally(() => {
-    syncFlight = null;
-  });
-  await syncFlight;
+  runtime.volumeSyncing = true;
+  runtime.volumeSyncFlight = performSync(nowMs)
+    .catch(() => undefined)
+    .finally(() => {
+      runtime.volumeSyncFlight = null;
+      const queued = runtime.volumeSyncQueued === true;
+      runtime.volumeSyncQueued = false;
+      if (queued) {
+        kickSync(Date.now());
+        return;
+      }
+      runtime.volumeSyncing = false;
+    });
 }
 
 async function performSync(nowMs: number): Promise<void> {
@@ -311,48 +404,64 @@ async function performSync(nowMs: number): Promise<void> {
   await sql("update sync_state set last_attempt_ms = $1 where id = 1", [nowMs]);
   const settings = await readSettings(sql);
   const addresses = (await readAddresses(sql)).filter((item) => item.enabled);
+  if (addresses.length === 0) {
+    await sql(
+      `update sync_state
+       set day_key = $1, status = 'idle', message = '', last_sync_ms = null, needs_full_sync = false
+       where id = 1`,
+      [key],
+    );
+    return;
+  }
+  const sync = await readSync(sql);
+  const generation = num(sync.sync_generation);
   const apiKey = envApiKey() || settings.storedApiKey;
+  const pace = keyedPace(apiKey);
+  const plan = planSyncWindow({
+    dayKey: key,
+    storedDayKey: sync.day_key,
+    lastSyncMs: nullableMs(sync.last_sync_ms),
+    needsFullSync: sync.needs_full_sync !== false,
+    nowMs,
+    dayStartMs: start,
+  });
   const collected: ChainTransfer[] = [];
   try {
-    for (const item of addresses) {
-      const rows = await fetchAddressTransfers({
+    const batches = await mapPool(addresses, pace.concurrency, async (item) => {
+      const rows = await fetchTransfers()({
         address: item.address,
-        minTimestamp: start,
+        minTimestamp: plan.minTimestamp,
         maxTimestamp: nowMs,
         apiKey,
+        pageDelayMs: pace.pageDelayMs,
       });
-      collected.push(...rows);
-      await delay(400);
-    }
+      if (pace.addressDelayMs > 0) await delay(pace.addressDelayMs);
+      return rows;
+    });
+    for (const rows of batches) collected.push(...rows);
     const unique = new Map<string, ChainTransfer>();
     for (const transfer of collected) unique.set(transfer.transferKey, transfer);
+    let unchanged = true;
     await withTx(async (query) => {
       await query("delete from tron_transfers where day_key <> $1", [key]);
-      await query("delete from tron_transfers where day_key = $1", [key]);
-      for (const transfer of unique.values()) {
-        await query(
-          `insert into tron_transfers
-            (transfer_key, transaction_id, from_address, to_address, amount_raw, block_timestamp, day_key)
-           values ($1, $2, $3, $4, $5, $6, $7)
-           on conflict (transfer_key) do nothing`,
-          [
-            transfer.transferKey,
-            transfer.transactionId,
-            transfer.from,
-            transfer.to,
-            transfer.amountRaw,
-            transfer.blockTimestamp,
-            key,
-          ],
-        );
+      if (plan.mode === "full") {
+        await query("delete from tron_transfers where day_key = $1", [key]);
       }
+      await insertTransfersBatch(query, unique.values(), key);
+      const latest = await readSync(query);
+      unchanged = num(latest.sync_generation) === generation;
       await query(
         `update sync_state
-         set day_key = $1, last_sync_ms = $2, status = 'ok', message = ''
+         set day_key = $1,
+             last_sync_ms = $2,
+             status = 'ok',
+             message = '',
+             needs_full_sync = $3
          where id = 1`,
-        [key, nowMs],
+        [key, nowMs, unchanged ? false : true],
       );
     });
+    if (!unchanged) runtime.volumeSyncQueued = true;
   } catch (error) {
     const message = error instanceof TronGridError ? error.message : "链上数据暂时无法读取";
     await sql("update sync_state set status = 'error', message = $1 where id = 1", [message]);

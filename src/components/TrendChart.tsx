@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { formatCompact, formatGrouped } from "@/lib/format";
 import type { SeriesPoint } from "@/lib/types";
 
@@ -9,7 +9,7 @@ type Props = {
   currency: string;
 };
 
-export function TrendChart({ series, currency }: Props) {
+export const TrendChart = memo(function TrendChart({ series, currency }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(760);
 
@@ -87,7 +87,7 @@ export function TrendChart({ series, currency }: Props) {
       <p className="chart-note">纵轴为累计交易量（{currency.trim() || "USDT"}），横轴为北京时间</p>
     </div>
   );
-}
+});
 
 function linePath(points: { x: number; y: number }[]): string {
   return points.map((point, index) => `${index === 0 ? "M" : "L"}${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(" ");
