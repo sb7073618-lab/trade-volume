@@ -496,11 +496,13 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
             className="modal-card"
             onSubmit={(event) => {
               event.preventDefault();
-              if (!opPassword) {
+              const field = event.currentTarget.elements.namedItem("operationPasswordConfirm");
+              const value = field instanceof HTMLInputElement ? field.value : opPassword;
+              if (!value) {
                 setOpError("请输入操作密码");
                 return;
               }
-              finishOperationPrompt(opPassword);
+              finishOperationPrompt(value);
             }}
           >
             <h3 id="op-password-title">验证操作密码</h3>
@@ -509,10 +511,12 @@ export function AdminConsole({ initial }: { initial: AdminState }) {
               操作密码
               <input
                 type="password"
+                name="operationPasswordConfirm"
                 autoComplete="off"
                 autoFocus
                 value={opPassword}
                 onChange={(event) => setOpPassword(event.target.value)}
+                onInput={(event) => setOpPassword(event.currentTarget.value)}
               />
             </label>
             {opError ? <p className="banner">{opError}</p> : null}
