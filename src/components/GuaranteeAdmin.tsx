@@ -469,6 +469,7 @@ function PlatformFields({
           placeholder="可选，支持多行"
           onChange={(event) => onChange({ ...draft, intro: event.target.value })}
         />
+        <span className="field-hint">支持 **加粗** 和 [链接文字](https://网址)，也可直接填写 https:// 网址。</span>
       </label>
       <label className="field" style={{ marginTop: 14 }}>
         担保内容
@@ -478,6 +479,7 @@ function PlatformFields({
           placeholder="可选，支持多行"
           onChange={(event) => onChange({ ...draft, guaranteeContent: event.target.value })}
         />
+        <span className="field-hint">支持 **加粗** 和 [链接文字](https://网址)，也可直接填写 https:// 网址。</span>
       </label>
       <label className="field" style={{ marginTop: 14 }}>
         担保规则
@@ -487,6 +489,7 @@ function PlatformFields({
           placeholder="可选，支持多行"
           onChange={(event) => onChange({ ...draft, guaranteeRules: event.target.value })}
         />
+        <span className="field-hint">支持 **加粗** 和 [链接文字](https://网址)，也可直接填写 https:// 网址。</span>
       </label>
       <label className="field check-field" style={{ marginTop: 14 }}>
         <span>
