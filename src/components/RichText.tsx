@@ -1,17 +1,21 @@
 import React, { Fragment, type ReactNode } from "react";
-import { parseRichText, type RichTextNode } from "@/lib/rich-text";
+import { splitRichTextParagraphs, type RichTextNode } from "@/lib/rich-text";
 
 export function RichText({ text }: { text: string }) {
-  const lines = parseRichText(text);
+  const paragraphs = splitRichTextParagraphs(text);
   return (
-    <>
-      {lines.map((nodes, lineIndex) => (
-        <Fragment key={lineIndex}>
-          {lineIndex > 0 ? "\n" : null}
-          {renderNodes(nodes, `${lineIndex}`)}
-        </Fragment>
+    <div className="guarantee-rich-text">
+      {paragraphs.map((lines, paragraphIndex) => (
+        <p key={paragraphIndex} className="guarantee-copy-paragraph">
+          {lines.map((nodes, lineIndex) => (
+            <Fragment key={lineIndex}>
+              {lineIndex > 0 ? <br /> : null}
+              {renderNodes(nodes, `${paragraphIndex}-${lineIndex}`)}
+            </Fragment>
+          ))}
+        </p>
       ))}
-    </>
+    </div>
   );
 }
 

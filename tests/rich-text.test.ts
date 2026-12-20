@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { RichText } from "../src/components/RichText";
-import { parseRichText, safeHttpUrl, stripTrailingUrlPunctuation } from "../src/lib/rich-text";
+import { parseRichText, safeHttpUrl, splitRichTextParagraphs, stripTrailingUrlPunctuation } from "../src/lib/rich-text";
 
 const SAMPLE_RULES = `**5. 验证方式**
 
@@ -32,7 +32,19 @@ describe("担保文案安全富文本", () => {
     assert.match(html, /<strong>（2）验证步骤<\/strong>/);
     assert.equal(html.includes("**5. 验证方式**"), false);
     assert.equal(html.includes("**（1）如何验证**"), false);
-    assert.match(html, /\n/);
+    assert.match(html, /<p class="guarantee-copy-paragraph"><strong>5\. 验证方式<\/strong><\/p>/);
+    assert.match(html, /<p class="guarantee-copy-paragraph"><strong>（1）如何验证<\/strong>/);
+    assert.equal((html.match(/<p class="guarantee-copy-paragraph">/g) ?? []).length, 3);
+  });
+
+  it("按空行拆成独立段落，并保留段内换行", () => {
+    const html = render("第一段第一行\n第一段第二行\n\n第二段");
+    assert.match(
+      html,
+      /<p class="guarantee-copy-paragraph">第一段第一行<br\/>第一段第二行<\/p><p class="guarantee-copy-paragraph">第二段<\/p>/,
+    );
+    assert.equal(splitRichTextParagraphs("甲\n\n\n乙").length, 2);
+    assert.equal(splitRichTextParagraphs("   \n正文").length, 1);
   });
 
   it("自动链接裸 https 地址并去掉末尾中英文标点", () => {

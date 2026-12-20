@@ -296,32 +296,36 @@ export function GuaranteeLookup() {
             </ul>
           </div>
 
-          {platform.guaranteeContent ? (
-            <div id="guarantee-content" className="guarantee-section">
-              <h3>担保内容</h3>
-              <p className="guarantee-copy-block">
-                <RichText text={platform.guaranteeContent} />
-              </p>
-            </div>
-          ) : null}
-          {platform.intro ? (
-            <div id="guarantee-intro" className="guarantee-section">
-              <h3>商家简介</h3>
-              <p className="guarantee-copy-block">
-                <RichText text={platform.intro} />
-              </p>
-            </div>
-          ) : null}
-          {platform.guaranteeRules ? (
-            <div id="guarantee-rules" className="guarantee-section">
-              <h3>担保规则</h3>
-              <p className="guarantee-copy-block">
-                <RichText text={platform.guaranteeRules} />
-              </p>
+          {platform.guaranteeContent || platform.intro || platform.guaranteeRules ? (
+            <div className="guarantee-copy-stack">
+              {platform.guaranteeContent ? (
+                <GuaranteeCopySection id="guarantee-content" title="担保内容" text={platform.guaranteeContent} />
+              ) : null}
+              {platform.intro ? (
+                <GuaranteeCopySection id="guarantee-intro" title="商家简介" text={platform.intro} />
+              ) : null}
+              {platform.guaranteeRules ? (
+                <GuaranteeCopySection id="guarantee-rules" title="担保规则" text={platform.guaranteeRules} />
+              ) : null}
             </div>
           ) : null}
         </div>
       ) : null}
+    </section>
+  );
+}
+
+function GuaranteeCopySection({ id, title, text }: { id: string; title: string; text: string }) {
+  return (
+    <section id={id} className="guarantee-copy-section" aria-labelledby={`${id}-title`}>
+      <h3 id={`${id}-title`} className="guarantee-copy-heading">
+        <span className="guarantee-copy-heading-rule" aria-hidden="true" />
+        <span>{title}</span>
+        <span className="guarantee-copy-heading-rule" aria-hidden="true" />
+      </h3>
+      <div className="guarantee-copy-block">
+        <RichText text={text} />
+      </div>
     </section>
   );
 }
