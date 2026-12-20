@@ -68,6 +68,28 @@ export function parseRichText(input: string): RichTextNode[][] {
   return input.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n").map((line) => parseInline(line, 0, true));
 }
 
+export function splitRichTextParagraphs(input: string): RichTextNode[][][] {
+  const paragraphs: RichTextNode[][][] = [];
+  let current: RichTextNode[][] = [];
+  for (const line of parseRichText(input)) {
+    if (isBlankRichTextLine(line)) {
+      if (current.length > 0) {
+        paragraphs.push(current);
+        current = [];
+      }
+      continue;
+    }
+    current.push(line);
+  }
+  if (current.length > 0) paragraphs.push(current);
+  return paragraphs;
+}
+
+function isBlankRichTextLine(nodes: RichTextNode[]): boolean {
+  if (nodes.length === 0) return true;
+  return nodes.every((node) => node.type === "text" && node.value.trim() === "");
+}
+
 function parseInline(input: string, depth: number, allowLinks: boolean): RichTextNode[] {
   if (input === "") return [];
   if (depth > 8) return [{ type: "text", value: input }];
