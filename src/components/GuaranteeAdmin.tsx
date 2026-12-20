@@ -53,6 +53,9 @@ export function GuaranteeAdmin({
   const [urlField, setUrlField] = useState("");
   const [edits, setEdits] = useState<Record<number, Draft>>({});
   const [editUrls, setEditUrls] = useState<Record<number, string>>({});
+  const [addOpen, setAddOpen] = useState(false);
+  const [expandedIds, setExpandedIds] = useState<number[]>([]);
+  const allExpanded = state.platforms.length > 0 && state.platforms.every((item) => expandedIds.includes(item.id));
 
   useEffect(() => {
     let cancelled = false;
@@ -84,6 +87,8 @@ export function GuaranteeAdmin({
     }
     setEdits(nextEdits);
     setEditUrls(nextUrls);
+    const remaining = new Set(next.platforms.map((item) => item.id));
+    setExpandedIds((current) => current.filter((id) => remaining.has(id)));
   }
 
   async function run(fallback: string, action: () => Promise<void>) {
@@ -116,6 +121,7 @@ export function GuaranteeAdmin({
       applyState(next);
       setDraft(EMPTY_DRAFT);
       setUrlField("");
+      setAddOpen(false);
       onMessage("担保商家已添加");
     });
   }
@@ -151,6 +157,18 @@ export function GuaranteeAdmin({
       setEdits((current) => ({ ...current, [id]: { ...current[id], logoUrl } }));
       setEditUrls((current) => ({ ...current, [id]: "" }));
     });
+  }
+
+  function toggleExpanded(id: number) {
+    setExpandedIds((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
+  }
+
+  function expandAll() {
+    setExpandedIds(state.platforms.map((item) => item.id));
+  }
+
+  function collapseAll() {
+    setExpandedIds([]);
   }
 
   function readLogo(file: File | undefined, apply: (logoUrl: string) => void) {
@@ -201,55 +219,112 @@ export function GuaranteeAdmin({
         </div>
       </form>
 
-      <form className="panel" onSubmit={(event) => void addPlatform(event)}>
-        <h2>添加担保商家</h2>
-        <p className="help">每行一个担保网址，也可以用逗号分隔。保存时会自动去掉 http(s)://、www. 和路径，访客输入完整链接也能匹配。</p>
-        <PlatformFields
-          draft={draft}
-          urlField={urlField}
-          onChange={setDraft}
-          onUrlField={setUrlField}
-          onFile={onDraftFile}
-        />
-        <div className="row-actions" style={{ marginTop: 14 }}>
-          <button className="btn primary" type="submit" disabled={busy}>
-            添加担保商家
+      <section className="panel">
+        <div className="panel-head">
+          <h2>添加担保商家</h2>
+          <button
+            className="btn"
+            type="button"
+            aria-expanded={addOpen}
+            aria-controls={addOpen ? "guarantee-add-form" : undefined}
+            onClick={() => setAddOpen((current) => !current)}
+          >
+            {addOpen ? "收起" : "+ 添加担保商家"}
           </button>
         </div>
-      </form>
+        {addOpen ? (
+          <form id="guarantee-add-form" onSubmit={(event) => void addPlatform(event)}>
+            <p className="help">每行一个担保网址，也可以用逗号分隔。保存时会自动去掉 http(s)://、www. 和路径，访客输入完整链接也能匹配。</p>
+            <PlatformFields
+              draft={draft}
+              urlField={urlField}
+              onChange={setDraft}
+              onUrlField={setUrlField}
+              onFile={onDraftFile}
+            />
+            <div className="row-actions" style={{ marginTop: 14 }}>
+              <button className="btn primary" type="submit" disabled={busy}>
+                添加担保商家
+              </button>
+              <button className="btn" type="button" onClick={() => setAddOpen(false)}>
+                收起
+              </button>
+            </div>
+          </form>
+        ) : (
+          <p className="help">需要新增品牌时，点击「+ 添加担保商家」展开填写表单。</p>
+        )}
+      </section>
 
       <section className="panel">
-        <h2>已配置担保商家</h2>
-        <div className="address-list">
+        <div className="panel-head">
+          <h2>已配置担保商家</h2>
+          {state.platforms.length >= 1 ? (
+            <button
+              className="btn"
+              type="button"
+              onClick={() => (allExpanded ? collapseAll() : expandAll())}
+            >
+              {allExpanded ? "全部收起" : "全部展开"}
+            </button>
+          ) : null}
+        </div>
+        <div className="address-list guarantee-merchant-list">
           {state.platforms.length === 0 ? <p className="quiet">还没有配置担保商家。</p> : null}
           {state.platforms.map((item) => {
             const edit = edits[item.id] ?? toDraft(item);
+            const expanded = expandedIds.includes(item.id);
+            const logo = visibleLogo(item.logoUrl);
+            const formId = `guarantee-merchant-${item.id}`;
             return (
-              <article className="address-row" key={item.id}>
-                <div className="panel-head">
-                  <strong>{item.merchantName}</strong>
-                  <span className={item.enabled ? "payout-status" : "quiet"}>{item.enabled ? "已启用" : "已停用"}</span>
-                </div>
-                <PlatformFields
-                  draft={edit}
-                  urlField={editUrls[item.id] ?? ""}
-                  onChange={(next) => setEdits((current) => ({ ...current, [item.id]: next }))}
-                  onUrlField={(value) => setEditUrls((current) => ({ ...current, [item.id]: value }))}
-                  onFile={(file) => onEditFile(item.id, file)}
-                />
-                <div className="row-actions">
-                  <button className="btn" type="button" disabled={busy} onClick={() => void savePlatform(item.id)}>
-                    保存
-                  </button>
-                  <button
-                    className="btn danger"
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void removePlatform(item.id, item.merchantName)}
-                  >
-                    删除
-                  </button>
-                </div>
+              <article className={expanded ? "address-row guarantee-merchant-card is-open" : "address-row guarantee-merchant-card"} key={item.id}>
+                <button
+                  className="guarantee-merchant-summary"
+                  type="button"
+                  aria-expanded={expanded}
+                  aria-controls={expanded ? formId : undefined}
+                  onClick={() => toggleExpanded(item.id)}
+                >
+                  {logo ? <img className="guarantee-merchant-thumb" src={logo} alt="" /> : <span className="guarantee-merchant-thumb is-empty" aria-hidden="true" />}
+                  <span className="guarantee-merchant-copy">
+                    <strong title={item.merchantName}>{item.merchantName}</strong>
+                    <span className="guarantee-merchant-meta">
+                      <span>{item.depositAmount ? item.depositAmount : "未填写保证金"}</span>
+                      <span className="guarantee-merchant-sep" aria-hidden="true">
+                        ·
+                      </span>
+                      <span>{item.domains.length} 个网址</span>
+                    </span>
+                  </span>
+                  <span className="guarantee-merchant-side">
+                    <span className={item.enabled ? "payout-status" : "guarantee-merchant-off"}>{item.enabled ? "已启用" : "已停用"}</span>
+                    <span className="guarantee-merchant-action">{expanded ? "收起" : "展开编辑"}</span>
+                  </span>
+                </button>
+                {expanded ? (
+                  <div id={formId} className="guarantee-merchant-body">
+                    <PlatformFields
+                      draft={edit}
+                      urlField={editUrls[item.id] ?? ""}
+                      onChange={(next) => setEdits((current) => ({ ...current, [item.id]: next }))}
+                      onUrlField={(value) => setEditUrls((current) => ({ ...current, [item.id]: value }))}
+                      onFile={(file) => onEditFile(item.id, file)}
+                    />
+                    <div className="row-actions">
+                      <button className="btn" type="button" disabled={busy} onClick={() => void savePlatform(item.id)}>
+                        保存
+                      </button>
+                      <button
+                        className="btn danger"
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void removePlatform(item.id, item.merchantName)}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
               </article>
             );
           })}
