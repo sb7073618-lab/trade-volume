@@ -2,7 +2,7 @@ export const STALE_MS = 60_000;
 export const REFRESH_COOLDOWN_MS = 10_000;
 export const ERROR_COOLDOWN_MS = 60_000;
 export const SYNC_OVERLAP_MS = 3 * 60_000;
-export const INSERT_CHUNK = 250;
+export const INSERT_CHUNK = 1_000;
 
 export type SyncMode = "full" | "incremental";
 
