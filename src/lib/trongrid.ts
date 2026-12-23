@@ -3,7 +3,9 @@ import type { ChainTransfer } from "@/lib/types";
 
 const TRONGRID_ORIGIN = "https://api.trongrid.io";
 const PAGE_LIMIT = 200;
-const MAX_PAGES = 40;
+export const TRONGRID_DEFAULT_MAX_PAGES = 500;
+export const TRONGRID_MAX_PAGES_MIN = 1;
+export const TRONGRID_MAX_PAGES_MAX = 2_000;
 const TIMEOUT_MS = 12_000;
 const MAX_ATTEMPTS = 6;
 const ERROR_SNIPPET_MAX = 200;
@@ -30,6 +32,12 @@ export function tronGridErrorMessage(status: number): string {
   if (status === 401 || status === 403) return TRONGRID_KEY_INVALID;
   if (status === 429) return TRONGRID_RATE_LIMITED;
   return TRONGRID_UNAVAILABLE;
+}
+
+export function resolveTronGridMaxPages(raw = process.env.TRONGRID_MAX_PAGES): number {
+  const parsed = Number((raw ?? "").trim());
+  if (!Number.isFinite(parsed) || parsed <= 0) return TRONGRID_DEFAULT_MAX_PAGES;
+  return Math.min(TRONGRID_MAX_PAGES_MAX, Math.max(TRONGRID_MAX_PAGES_MIN, Math.floor(parsed)));
 }
 
 export function resolveTronGridKeySource(apiKey: string, keySource?: TronGridKeySource): TronGridKeySource {
@@ -64,8 +72,9 @@ export async function fetchAddressTransfers(options: {
   const keySource = resolveTronGridKeySource(options.apiKey, options.keySource);
   const pageDelayMs = options.pageDelayMs ?? (options.apiKey.trim() !== "" ? 180 : 300);
   const found: ChainTransfer[] = [];
+  const maxPages = resolveTronGridMaxPages();
   let fingerprint = "";
-  for (let page = 0; page < MAX_PAGES; page += 1) {
+  for (let page = 0; page < maxPages; page += 1) {
     const url = accountTransfersUrl(options.address, options.minTimestamp, options.maxTimestamp, fingerprint);
     const payload = await requestJson(url, options.apiKey, keySource, fetchImpl, sleep);
     const rows = Array.isArray(payload.data) ? payload.data : null;
@@ -78,7 +87,7 @@ export async function fetchAddressTransfers(options: {
     if (!next || rows.length === 0) return found;
     fingerprint = next;
     if (pageDelayMs > 0) await sleep(pageDelayMs);
-    if (page === MAX_PAGES - 1) throw new TronGridError("当日链上记录过多，本次未能完整读取");
+    if (page === maxPages - 1) throw new TronGridError("当日链上记录过多，本次未能完整读取");
   }
   return found;
 }

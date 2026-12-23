@@ -244,6 +244,28 @@ describe("后台同步与批量写入", { concurrency: 1 }, () => {
     assert.equal(Number(again[0]?.count), 3);
   });
 
+  it("大批量流水可以一次写入且不会撞上参数上限", async () => {
+    await resetDb();
+    const now = Date.now();
+    const key = dayKey(now);
+    const rows = Array.from({ length: 12_000 }, (_, index) =>
+      tx(`bulk${index.toString(16)}`, now - 20_000 + index, "1000000"),
+    );
+    const started = Date.now();
+    await insertTransfersBatch(sql, rows, key);
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 15_000, `large insert took ${elapsed}ms`);
+    const stored = await sql<{ count: unknown }>("select count(*)::int as count from tron_transfers where day_key = $1", [
+      key,
+    ]);
+    assert.equal(Number(stored[0]?.count), 12_000);
+    await insertTransfersBatch(sql, rows.slice(0, 500), key);
+    const again = await sql<{ count: unknown }>("select count(*)::int as count from tron_transfers where day_key = $1", [
+      key,
+    ]);
+    assert.equal(Number(again[0]?.count), 12_000);
+  });
+
   it("页面读取立即返回缓存快照，不等待链上同步结束", async () => {
     await resetDb();
     calls.length = 0;
@@ -267,6 +289,43 @@ describe("后台同步与批量写入", { concurrency: 1 }, () => {
     assert.equal(synced.inflow, 1.5);
     assert.equal(synced.syncStatus, "ok");
     delayMs = 0;
+  });
+
+  it("同步进行中轮询不会把仍在读取的高流量地址当成过期并再次拉取", async () => {
+    await resetDb();
+    delayMs = 250;
+    let fetches = 0;
+    setAddressTransferFetcher(async (options) => {
+      fetches += 1;
+      calls.push({ minTimestamp: options.minTimestamp, address: options.address });
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      return payload.filter(
+        (item) => item.blockTimestamp >= options.minTimestamp && item.blockTimestamp <= options.maxTimestamp,
+      );
+    });
+    try {
+      const now = Date.now();
+      payload = [tx("slow1", now - 4_000)];
+      await addAddresses([ADDRESS], "", "both");
+      const first = await getLiveSnapshot(now);
+      assert.equal(first.syncing, true);
+      await getLiveSnapshot(now + 1_000);
+      await getLiveSnapshot(now + 2_000);
+      await waitForSyncIdle();
+      assert.equal(fetches, 1);
+      const synced = await getLiveSnapshot(Date.now());
+      assert.equal(synced.syncStatus, "ok");
+      assert.equal(synced.inflow, 1.5);
+    } finally {
+      delayMs = 0;
+      setAddressTransferFetcher(async (options) => {
+        calls.push({ minTimestamp: options.minTimestamp, address: options.address });
+        if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+        return payload.filter(
+          (item) => item.blockTimestamp >= options.minTimestamp && item.blockTimestamp <= options.maxTimestamp,
+        );
+      });
+    }
   });
 
   it("当日再次同步只拉取增量窗口，并保留已入库流水", async () => {

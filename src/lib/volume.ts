@@ -71,7 +71,7 @@ export function isSyncInFlight(): boolean {
   return runtime.volumeSyncing === true || runtime.volumeSyncFlight != null;
 }
 
-export async function waitForSyncIdle(timeoutMs = 15_000): Promise<void> {
+export async function waitForSyncIdle(timeoutMs = 120_000): Promise<void> {
   const started = Date.now();
   while (isSyncInFlight()) {
     if (Date.now() - started > timeoutMs) throw new Error("sync still running");
@@ -498,6 +498,8 @@ async function scheduleSyncIfNeeded(nowMs: number, manual: boolean, requestedDat
     kickSync(nowMs, true);
     return;
   }
+  // A high-volume full-day fetch can run 30–90s. Background polls must not
+  // treat that in-flight work as stale and queue another chain sync.
   if (isSyncInFlight()) return;
   if (fresh) return;
   if (
