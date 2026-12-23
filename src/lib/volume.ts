@@ -379,7 +379,7 @@ export async function saveExcludeInternal(excludeInternal: boolean): Promise<voi
 
 export async function saveStoredApiKey(apiKey: string): Promise<void> {
   await sql("update app_settings set trongrid_api_key = $1 where id = 1", [apiKey]);
-  kickSync(Date.now());
+  kickSync(Date.now(), true);
 }
 
 export async function addAddresses(addresses: string[], note: string, mode: AddressMode): Promise<void> {
@@ -448,7 +448,7 @@ async function markSyncDirty(): Promise<void> {
      where id = 1`,
   );
   await sql("update day_sync_state set finalized = false where finalized = true");
-  kickSync(Date.now());
+  kickSync(Date.now(), true);
 }
 
 async function scheduleSyncIfNeeded(nowMs: number, manual: boolean, requestedDate: string): Promise<void> {
@@ -495,9 +495,13 @@ async function scheduleSyncIfNeeded(nowMs: number, manual: boolean, requestedDat
     });
     if (cooling) return;
     await sql("update sync_state set last_manual_ms = $1 where id = 1", [nowMs]);
-    kickSync(nowMs);
+    kickSync(nowMs, true);
     return;
   }
+  // A high-volume full-day fetch can run 30–90s. Background polls must not
+  // treat that in-flight work as stale and queue another chain sync.
+  if (isSyncInFlight()) return;
+  if (fresh) return;
   if (
     isErrorCooling({
       status: sync.status,
@@ -507,10 +511,6 @@ async function scheduleSyncIfNeeded(nowMs: number, manual: boolean, requestedDat
   ) {
     return;
   }
-  // A high-volume full-day fetch can run 30–90s. Background polls must not
-  // treat that in-flight work as stale and queue another chain sync.
-  if (isSyncInFlight()) return;
-  if (fresh) return;
   if (!fresh || sync.needs_full_sync !== false || sync.day_key !== today) kickSync(nowMs);
 }
 
@@ -560,7 +560,7 @@ async function scheduleHistoricalDay(nowMs: number, key: string, manual: boolean
     if (cooling && state?.status === "ok") return;
     await upsertDaySync(sql, key, { lastManualMs: nowMs });
     queuedDays().add(key);
-    kickSync(nowMs);
+    kickSync(nowMs, true);
     return;
   }
   if (
@@ -577,10 +577,10 @@ async function scheduleHistoricalDay(nowMs: number, key: string, manual: boolean
   kickSync(nowMs);
 }
 
-function kickSync(nowMs: number): void {
+function kickSync(nowMs: number, force = false): void {
   runtime.volumeSyncNowMs = nowMs;
   if (runtime.volumeSyncFlight) {
-    runtime.volumeSyncQueued = true;
+    if (force || queuedDays().size > 0) runtime.volumeSyncQueued = true;
     runtime.volumeSyncing = true;
     return;
   }
@@ -593,7 +593,7 @@ function kickSync(nowMs: number): void {
       const queued = runtime.volumeSyncQueued === true || queuedDays().size > 0;
       runtime.volumeSyncQueued = false;
       if (queued) {
-        kickSync(runtime.volumeSyncNowMs ?? Date.now());
+        kickSync(runtime.volumeSyncNowMs ?? Date.now(), true);
         return;
       }
       runtime.volumeSyncing = false;

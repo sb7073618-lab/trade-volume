@@ -434,4 +434,35 @@ describe("后台同步与批量写入", { concurrency: 1 }, () => {
       });
     }
   });
+
+  it("同步进行中的轮询不会在失败后立刻再拉一次", async () => {
+    await resetDb();
+    delayMs = 0;
+    let fetches = 0;
+    setAddressTransferFetcher(async () => {
+      fetches += 1;
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      throw new TronGridError(TRONGRID_RATE_LIMITED);
+    });
+    try {
+      await addAddresses([ADDRESS], "", "both");
+      const pending = await getLiveSnapshot(Date.now());
+      assert.equal(pending.syncing, true);
+      await getLiveSnapshot(Date.now());
+      await getAdminState(Date.now());
+      await waitForSyncIdle();
+      assert.equal(fetches, 1);
+      const failed = await getLiveSnapshot(Date.now());
+      assert.equal(failed.syncStatus, "error");
+      assert.equal(failed.syncing, false);
+    } finally {
+      setAddressTransferFetcher(async (options) => {
+        calls.push({ minTimestamp: options.minTimestamp, address: options.address });
+        if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+        return payload.filter(
+          (item) => item.blockTimestamp >= options.minTimestamp && item.blockTimestamp <= options.maxTimestamp,
+        );
+      });
+    }
+  });
 });
